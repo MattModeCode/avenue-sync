@@ -1,0 +1,29 @@
+appId: io.github.mattmodecode.avenue-sync
+productName: Avenue Sync
+copyright: MIT License
+directories:
+  output: dist
+files:
+  - package.json
+  - src/**
+  - assets/**
+  - "!**/*.test.*"
+artifactName: Avenue-Sync-${version}-${os}-${arch}.${ext}
+npmRebuild: false
+afterPack: build/ad-hoc-sign.cjs
+mac:
+  category: public.app-category.productivity
+  icon: assets/icon.png
+  identity: null
+  target:
+    - { target: dmg, arch: [arm64, x64] }
+dmg:
+  title: Avenue Sync
+win:
+  icon: assets/icon.png
+  target:
+    - { target: nsis, arch: [x64] }
+nsis:
+  oneClick: true
+  perMachine: false
+  deleteAppDataOnUninstall: false

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
+<title>Avenue Sync</title>
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<main>
+  <header class="top">
+    <div>
+      <h1>Avenue Sync</h1>
+      <p class="lede">Your McMaster course files, on your computer.</p>
+    </div>
+    <p class="state" id="signinState" role="status"><span class="dot" aria-hidden="true"></span><span id="signinText">Checking…</span></p>
+  </header>
+
+  <section aria-labelledby="h-account">
+    <h2 id="h-account">Account</h2>
+    <div class="field">
+      <label for="macId">MacID</label>
+      <div class="inline"><input id="macId" type="text" autocomplete="off" spellcheck="false" placeholder="smithj"><span class="suffix">@mcmaster.ca</span></div>
+    </div>
+    <div class="field">
+      <label for="password">Password</label>
+      <div class="inline"><input id="password" type="password" autocomplete="off" placeholder="Stored encrypted on this computer"><button id="savePassword">Save</button></div>
+    </div>
+    <p class="note">Signing in is automatic. If Microsoft asks for a code, <button class="link" id="showWindow">open the sign-in window</button> and type it there. Approving on your phone also works.</p>
+  </section>
+
+  <section aria-labelledby="h-cli">
+    <h2 id="h-cli">Connect your AI</h2>
+    <p class="note">Claude and ChatGPT's Codex can search Avenue and download files for you through this app, so they never need to open Avenue themselves. Copy its connection below and run or paste it once.</p>
+    <ul class="connect">
+      <li><div><strong>Claude Code</strong><code id="cmdClaude"></code></div><button data-copy="cmdClaude">Copy</button></li>
+      <li><div><strong>ChatGPT Codex</strong><code id="cmdCodex"></code></div><button data-copy="cmdCodex">Copy</button></li>
+      <li><div><strong>Claude Desktop</strong><code id="cmdDesktop"></code></div><button data-copy="cmdDesktop">Copy</button></li>
+    </ul>
+    <p class="note" id="cliWarning" hidden>Avenue Sync is running from a disk image. Move it to your Applications folder and reopen it so these commands keep working.</p>
+    <p class="note">For a terminal, or an assistant that just runs commands, you can also add an <code>avenue</code> command.</p>
+    <div class="actions"><button id="installCli">Install the avenue command</button><span class="note" id="cliNote"></span></div>
+  </section>
+
+  <section aria-labelledby="h-sync">
+    <h2 id="h-sync">Sync</h2>
+    <div class="switchrow">
+      <div>
+        <label for="autoSync" class="strong">Download everything automatically</label>
+        <p class="note">Off by default. When on, every enabled course is kept fully up to date in the background.</p>
+      </div>
+      <input type="checkbox" id="autoSync" class="switch" role="switch">
+    </div>
+    <div class="field" id="intervalField">
+      <label for="interval">Check every</label>
+      <div class="inline"><input id="interval" type="number" min="15" max="10080" inputmode="numeric"><span class="suffix">minutes</span></div>
+    </div>
+    <details>
+      <summary>More options</summary>
+    <div class="field">
+      <label for="root">Download folder</label>
+      <div class="inline"><input id="root" type="text" readonly><button id="pickRoot">Choose…</button><button id="openRoot">Open</button></div>
+    </div>
+    <div class="field">
+      <label for="layout">Folder layout</label>
+      <select id="layout">
+        <option value="sorted">Sorted: Syllabus, Course documents, Tutorials, Assignments</option>
+        <option value="mirror">Mirror Avenue's own module folders</option>
+      </select>
+    </div>
+      <div class="kinds-title strong">What to download</div>
+      <div id="kinds" class="kinds"></div>
+    </details>
+    <div class="actions"><button id="syncNow" class="primary">Sync now</button><span class="note" id="syncNote"></span></div>
+  </section>
+
+  <section aria-labelledby="h-courses">
+    <div class="heading-row"><h2 id="h-courses">Courses</h2><button id="refreshCourses" class="link">Refresh from Avenue</button></div>
+    <ul id="courses" class="courses"></ul>
+    <p class="note" id="coursesEmpty" hidden>No courses yet. Save your sign-in, then refresh.</p>
+  </section>
+
+  <section aria-labelledby="h-activity">
+    <h2 id="h-activity">Activity</h2>
+    <div class="log" id="log" role="log" tabindex="0"></div>
+  </section>
+
+  <p class="toast" id="message" role="status" aria-live="polite"></p>
+</main>
+<script src="settings.js"></script>
+</body>
+</html>

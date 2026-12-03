@@ -1,0 +1,22 @@
+'use strict';
+
+const { contextBridge, ipcRenderer } = require('electron');
+const invoke = async (channel, value) => {
+  const result = await ipcRenderer.invoke(channel, value);
+  if (!result.ok) throw new Error(result.error);
+  return result.value;
+};
+contextBridge.exposeInMainWorld('avenue', Object.freeze({
+  initial: () => invoke('avenue:initial'),
+  save: (settings) => invoke('avenue:save', settings),
+  savePassword: (password) => invoke('avenue:password', password),
+  signIn: () => invoke('avenue:sign-in'),
+  showSignInWindow: () => invoke('avenue:show-window'),
+  syncNow: () => invoke('avenue:sync-now'),
+  refreshCourses: () => invoke('avenue:refresh-courses'),
+  pick: (start) => invoke('avenue:pick', { start }),
+  relative: (root, folder) => invoke('avenue:relative', { root, folder }),
+  openFolder: () => invoke('avenue:open-folder'),
+  installCli: () => invoke('avenue:install-cli'),
+  onLog: (callback) => ipcRenderer.on('avenue:log', (_event, value) => callback(value)),
+}));

@@ -1,0 +1,33 @@
+{
+  "name": "avenue-sync",
+  "productName": "Avenue Sync",
+  "version": "1.0.0",
+  "description": "Keeps a local copy of your McMaster Avenue to Learn course files, and lets Claude, ChatGPT or you find and download them from the command line.",
+  "license": "MIT",
+  "main": "src/app/main.cjs",
+  "bin": {
+    "avenue": "src/app/cli.cjs"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.cjs",
+    "build:core": "node scripts/build-core.cjs",
+    "test:electron": "electron . --smoke-test",
+    "dist": "electron-builder --publish never"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MattModeCode/avenue-sync.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@electron/fuses": "^2.1.3",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2"
+  },
+  "author": "MattModeCode",
+  "homepage": "https://github.com/MattModeCode/avenue-sync"
+}
