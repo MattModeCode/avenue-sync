@@ -33,6 +33,17 @@ const kindsKey = (kinds) => JSON.stringify(Object.keys(kinds || {}).filter((kind
 
 const isFresh = (stamp, now = Date.now()) => Boolean(stamp) && now - Date.parse(stamp) < TTL_MS && now >= Date.parse(stamp);
 
+// An assignment folder and a calendar event often announce the same deadline; keep the first of each.
+const uniqueDeadlines = (items) => {
+  const seen = new Set();
+  return items.filter((item) => {
+    const key = `${item.course}|${item.title.trim().toLowerCase()}|${Date.parse(item.dueAt)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
 function createCatalog(file) {
   let data = null;
   let loading = null;
@@ -66,4 +77,4 @@ function createCatalog(file) {
   };
 }
 
-module.exports = { createCatalog, toRecords, matchRecords, wordMatcher, kindsKey, isFresh, TTL_MS };
+module.exports = { createCatalog, uniqueDeadlines, toRecords, matchRecords, wordMatcher, kindsKey, isFresh, TTL_MS };
