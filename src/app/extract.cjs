@@ -6,11 +6,15 @@
 const crypto = require('node:crypto');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const { execFile } = require('node:child_process');
 
 const OFFICE = new Set(['.pdf', '.docx', '.pptx', '.xlsx', '.odt', '.odp', '.ods', '.rtf']);
 const PLAIN = new Set(['.txt', '.md', '.csv', '.tsv', '.tex', '.json', '.xml', '.py', '.java', '.c', '.cpp', '.h', '.js', '.m', '.ipynb']);
 const HTML = new Set(['.html', '.htm']);
 const MAX_BYTES = 60 * 1024 * 1024;
+const WORKER_TIMEOUT_MS = 25 * 1000;
+const WORKER_MEMORY_MB = 1024;
+const WORKER_OUTPUT_BYTES = 32 * 1024 * 1024;
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '-', mdash: '-', hellip: '...' };
 
 const extensionOf = (file) => path.extname(file).toLowerCase();
@@ -43,13 +47,27 @@ async function readOffice(file) {
   return (await ast.to('text')).value;
 }
 
+// PDF and Office files are parsed in a child process with a time and memory limit, so one huge or hostile file
+// cannot freeze the app (which also serves the assistants) or run it out of memory.
+function readOfficeIsolated(file) {
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, [`--max-old-space-size=${WORKER_MEMORY_MB}`, path.join(__dirname, 'extract-worker.cjs'), file], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: WORKER_TIMEOUT_MS, maxBuffer: WORKER_OUTPUT_BYTES, windowsHide: true, encoding: 'utf8',
+    }, (error, stdout, stderr) => {
+      if (!error) { resolve(stdout); return; }
+      if (error.killed || error.signal) reject(new Error(`${path.basename(file)} took too long or was too complex to read as text. Open it from ${file}.`));
+      else reject(new Error(String(stderr || error.message).trim().split('\n')[0]));
+    });
+  });
+}
+
 async function extract(file) {
   const kind = extensionOf(file);
   const { size } = await fsp.stat(file);
   if (size > MAX_BYTES) throw new Error(`${path.basename(file)} is ${(size / 1048576).toFixed(0)} MB, too large to read as text. Open it from ${file}.`);
   if (HTML.has(kind)) return htmlToText(await fsp.readFile(file, 'utf8'));
   if (PLAIN.has(kind)) return (await fsp.readFile(file, 'utf8')).replace(/\r\n?/g, '\n').trim();
-  if (OFFICE.has(kind)) return String(await readOffice(file)).replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (OFFICE.has(kind)) return String(await readOfficeIsolated(file)).replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   throw new Error(`Cannot read ${kind || 'this'} files as text. Open it from ${file}.`);
 }
 
@@ -99,4 +117,4 @@ function findLines(text, matches, words, limit, context = 70) {
   return hits;
 }
 
-module.exports = { canRead, extract, htmlToText, createTextStore, slice, findLines };
+module.exports = { canRead, extract, readOffice, htmlToText, createTextStore, slice, findLines };

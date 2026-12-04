@@ -32,6 +32,7 @@ const TEXT_CACHE_DIR = 'text-cache';
 const COURSE_LIST_TTL_MS = 6 * 60 * 60 * 1000;
 const GREP_BUDGET_MS = 40 * 1000;
 const GREP_SNIPPETS_PER_FILE = 2;
+const CONNECTIONS_TTL_MS = 15 * 1000;
 const FETCH_TIMEOUT_MS = 2 * 60 * 1000;
 const SYNC_TIMEOUT_MINUTES = 6 * 60;
 const LOG_LIMIT = 100;
@@ -43,7 +44,7 @@ const startedHidden = process.argv.includes('--hidden');
 app.setName('Avenue Sync');
 if (smokeTest) app.setPath('userData', path.join(os.tmpdir(), `avenue-sync-smoke-${process.pid}`));
 if (!smokeTest && !app.requestSingleInstanceLock()) app.exit(0);
-app.on('second-instance', () => showSettings());
+app.on('second-instance', (_event, argv) => { if (!argv.includes('--hidden')) showSettings(); });
 app.on('activate', () => showSettings());
 
 let tray;
@@ -57,6 +58,7 @@ let health = { at: null, text: 'Not synced yet', error: '' };
 let catalog;
 let texts;
 let running = 0;
+let fullPasses = 0; // passes over every enabled course, which can hold the lock for hours
 const avenueLock = createLock();
 const hidden = createHiddenBrowser({ BrowserWindow, session, log });
 const netFetch = createNetFetch(net);
@@ -175,6 +177,11 @@ function notifyNew(count) {
 
 // One pass over Avenue. `only` limits it to chosen items; `pick` decides which courses and where their files go.
 async function runPass({ only = null, pick = (course) => settingsModel.courseSetting(settings, course.orgUnitId) } = {}) {
+  if (!only) fullPasses += 1;
+  try { return await passOver({ only, pick }); } finally { if (!only) fullPasses -= 1; }
+}
+
+async function passOver({ only, pick }) {
   await requireSession();
   const root = rootFolder();
   const result = await avenue.runAvenueSync({
@@ -265,6 +272,7 @@ function apiHandlers() {
       } catch (error) { return refused(error); }
     },
     get: async ({ ids }) => {
+      if (fullPasses > 0) throw new ApiError('A full sync is running, so a download cannot start right now. Try again in a few minutes.', 409);
       const result = await tracked(() => runPass({ only: new Set(ids), pick: downloadPick })).catch((error) => { throw new ApiError(error.message); });
       return { downloaded: result.downloaded, adopted: result.adopted, alreadyHad: result.have, failed: result.failed, missing: result.missing, saved: result.saved };
     },
@@ -273,6 +281,7 @@ function apiHandlers() {
       try {
         let entry = readManifest()?.entries?.[id];
         if (!(await usable(entry))) {
+          if (fullPasses > 0) throw new ApiError('A full sync is running, so this item cannot be fetched right now. Try again in a few minutes, or read something already downloaded.', 409);
           const result = await tracked(() => runPass({ only: new Set([id]), pick: downloadPick }));
           if (result.missing.includes(id)) throw new ApiError(`No item ${id}. Ids come from find.`, 404);
           entry = readManifest()?.entries?.[id];
@@ -286,9 +295,9 @@ function apiHandlers() {
     // Searches the text of what is already downloaded, within a time budget so one call cannot run for minutes.
     grep: async ({ course, words, limit }) => {
       try {
-        const courses = cachedCourses().length ? cachedCourses() : await knownCourses();
-        const only = course ? avenue.resolveCourse(courses, course) : null;
-        const codeOf = new Map(courses.map((c) => [c.orgUnitId, c.code]));
+        const only = course ? (await targets(course))[0] : null;
+        const codeOf = new Map(cachedCourses().map((c) => [c.orgUnitId, c.code]));
+        const seen = new Set();
         const matches = wordMatcher(words);
         const deadline = Date.now() + GREP_BUDGET_MS;
         const hits = [];
@@ -297,6 +306,8 @@ function apiHandlers() {
         for (const [id, entry] of Object.entries(readManifest()?.entries || {})) {
           if (hits.length >= limit) break;
           if (entry.status !== 'ok' || !entry.savedAs || !extractor.canRead(entry.savedAs) || (only && entry.courseId !== only.orgUnitId)) continue;
+          if (seen.has(entry.savedAs)) continue; // an adopted twin points at the same file
+          seen.add(entry.savedAs);
           if (Date.now() > deadline) { skipped += 1; continue; }
           let text;
           try { text = (await texts.textOf(entry.savedAs)).text; } catch { skipped += 1; continue; }
@@ -322,12 +333,12 @@ function apiHandlers() {
         return { days, items: items.sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt)) };
       } catch (error) { return refused(error); }
     },
-    news: async ({ course, since, limit }) => {
+    news: async ({ course, since, limit, fresh }) => {
       try {
         const from = since ? Date.parse(since) : 0;
         const items = [];
         for (const target of await targets(course)) {
-          const entry = await avenue.courseCatalog(lookup(target, false));
+          const entry = await avenue.courseCatalog(lookup(target, fresh));
           for (const record of entry.records) if (record.kind === 'announcement' && (Date.parse(record.revision) || 0) >= from) items.push({ id: record.id, course: target.code, title: record.title, date: record.revision });
         }
         items.sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0));
@@ -416,6 +427,14 @@ const handle = (channel, fn) => ipcMain.handle(channel, async (_event, value) =>
   try { return { ok: true, value: await fn(value) }; } catch (error) { return { ok: false, error: error.message }; }
 });
 
+// The assistants' config files can be large, and the window asks every few seconds, so the answer is kept briefly.
+let connectionsCache = { at: 0, value: null };
+async function currentConnections({ force = false } = {}) {
+  if (!force && connectionsCache.value && Date.now() - connectionsCache.at < CONNECTIONS_TTL_MS) return connectionsCache.value;
+  connectionsCache = { at: Date.now(), value: await connectAi.connections(connectionPaths()) };
+  return connectionsCache.value;
+}
+
 const connectionPaths = () => ({ appExecutable: process.execPath, cliFile: syncCliCopy(app.getPath('userData')) });
 
 function registerIpc() {
@@ -423,7 +442,7 @@ function registerIpc() {
     settings, activity, courses: courseView(), hasPassword: await store.hasPassword('mcmaster'), kinds: settingsModel.KINDS,
     status: sessions.status('avenue'), running: running > 0, health, version: app.getVersion(),
     commandLine: commandLineStatus({ userData: app.getPath('userData'), appExecutable: process.execPath }), platform: process.platform,
-    connections: await connectAi.connections(connectionPaths()),
+    connections: await currentConnections(),
   }));
   handle('avenue:save', (next) => saveSettings(next));
   handle('avenue:password', async (password) => {
@@ -446,7 +465,7 @@ function registerIpc() {
     if (isTemporaryLocation(process.execPath)) throw new Error('Move Avenue Sync to your Applications folder and open it from there first.');
     const paths = connectionPaths();
     const result = await connectAi.connect(assistant, paths);
-    return { result, connections: await connectAi.connections(paths) };
+    return { result, connections: await currentConnections({ force: true }) };
   });
   handle('avenue:install-cli', () => installCommandLine({ userData: app.getPath('userData'), appExecutable: process.execPath }));
 }

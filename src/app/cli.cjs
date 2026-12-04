@@ -14,7 +14,7 @@ const LONG_MS = 10 * 60 * 1000;
 const POLL_MS = 3 * 1000;
 const WAIT_LIMIT_MS = 6 * 60 * 60 * 1000;
 const ID_PATTERN = /^\d+\/[a-z-]+\/[^/\s]+$/;
-const COURSE_LIKE = /^(\d{4,}|[A-Za-z&]{2,}\s\d\w*)$/;
+const COURSE_LIKE = /^(\d{5,}|[A-Za-z&]{2,}\s\d\w*)$/; // an Avenue id has 5+ digits, so a year is not one
 const START_WAIT_MS = 30 * 1000;
 const START_POLL_MS = 400;
 const ALL_MATCHES_LIMIT = 5000;
@@ -58,6 +58,13 @@ function connection() {
   } catch { throw new CliError('Avenue Sync is not running. Open it from your Applications folder or Start menu, then try again.', EXIT.notRunning); }
 }
 
+// Only a refused connection means the app is down. A timeout means it is busy (a long sync, a big file), and
+// starting it again would pop its window and replay the request.
+function unreachable(error) {
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return new CliError('Avenue Sync is busy and did not answer in time. Try again in a minute.');
+  return new CliError('Avenue Sync did not answer. Is it running?', EXIT.notRunning);
+}
+
 async function request(method, route, body, timeoutMs) {
   const { port, token } = connection();
   let response;
@@ -66,7 +73,7 @@ async function request(method, route, body, timeoutMs) {
       method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(timeoutMs),
     });
-  } catch { throw new CliError('Avenue Sync did not answer. Is it running?', EXIT.notRunning); }
+  } catch (error) { throw unreachable(error); }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new CliError(data.error || `Request failed (${response.status}).`);
   return data;
@@ -76,7 +83,11 @@ async function request(method, route, body, timeoutMs) {
 function launchApp() {
   const { spawn } = require('node:child_process');
   let command;
-  if (process.platform === 'darwin') command = ['open', ['-g', '-a', 'Avenue Sync', '--args', '--hidden']];
+  if (process.platform === 'darwin') {
+    // `open` reports a missing app only after it has returned, so check first rather than wait for a launch that never happens.
+    if (require('node:child_process').spawnSync('open', ['-Ra', 'Avenue Sync'], { stdio: 'ignore' }).status !== 0) return false;
+    command = ['open', ['-g', '-a', 'Avenue Sync', '--args', '--hidden']];
+  }
   else if (process.platform === 'win32') {
     const exe = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Avenue Sync', 'Avenue Sync.exe');
     if (!fs.existsSync(exe)) return false;
@@ -269,6 +280,7 @@ async function getByIdsOrSearch(positional, flags) {
   if (positional.length && positional.every((arg) => ID_PATTERN.test(arg))) return OPERATIONS.get.run({ ids: positional });
   if (!flags.all) throw new CliError('Give item ids from `avenue find`, or COURSE WORDS... with --all-matches.');
   const [course, words] = splitCourse(positional, flags);
+  if (!course) throw new CliError('--all-matches downloads in bulk, so name one course: avenue get "MATH 1ZA3" WORDS... --all-matches');
   const found = await OPERATIONS.find.run({ course, query: words.join(' '), limit: ALL_MATCHES_LIMIT });
   const ids = found.topics.filter((topic) => !topic.downloaded).map((topic) => topic.id);
   if (!ids.length) return { downloaded: 0, adopted: found.topics.length, failed: 0, saved: [] };
@@ -355,4 +367,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { OPERATIONS, TEXT, parse, splitCourse, handleRpc, toolList, dataDirectory, setLauncher, ID_PATTERN };
+module.exports = { OPERATIONS, TEXT, parse, splitCourse, unreachable, handleRpc, toolList, dataDirectory, setLauncher, ID_PATTERN };

@@ -16,6 +16,9 @@ const HTML_OK = /\.html?$/i;
 // Windows only: a long course path shortens the file's name, then its folders. Other systems keep the planned path.
 const fitPlanned = (root, relative, platform) => fitRelative(root, relative.split('/'), { platform }).join('/');
 
+// A failed write only costs a later crawl, so it must never stop a search or a sync.
+const remember = (catalog, courseId, entry) => catalog?.put(courseId, entry).catch(() => {});
+
 const exists = (file) => fsp.access(file).then(() => true, () => false);
 
 async function freeName(root, relative) {
@@ -157,7 +160,7 @@ async function courseCatalog({ fetchFn, course, catalog = null, ensure = async (
     records: catalogs.toRecords(outcome.topics, core.keyOf), skipped: core.countSkips({ [course.orgUnitId]: outcome.skips }),
     deadlines: outcome.deadlines, deadlinesAt: now().toISOString(),
   };
-  await catalog?.put(course.orgUnitId, entry);
+  await remember(catalog, course.orgUnitId, entry);
   return entry;
 }
 
@@ -182,7 +185,7 @@ async function courseDeadlines({ fetchFn, course, catalog = null, ensure = async
   if (cached?.deadlines && !fresh && catalogs.isFresh(cached.deadlinesAt, now().getTime())) return cached.deadlines;
   await ensure();
   const { deadlines } = await newCrawler(fetchFn, { ...core.DEFAULT_SETTINGS, kinds: kinds || core.DEFAULT_SETTINGS.kinds }).crawlDeadlines(course);
-  await catalog?.put(course.orgUnitId, { code: course.code, deadlines, deadlinesAt: now().toISOString() });
+  await remember(catalog, course.orgUnitId, { code: course.code, deadlines, deadlinesAt: now().toISOString() });
   return deadlines;
 }
 
@@ -216,7 +219,7 @@ async function runAvenueSync(deps) {
     const outcome = await crawler.crawlCourse(course);
     if (outcome.skips.length) skips[course.orgUnitId] = outcome.skips;
     // The pass already walked the course, so the catalog is refreshed for free.
-    await catalog?.put(course.orgUnitId, {
+    await remember(catalog, course.orgUnitId, {
       code: course.code, kinds: catalogs.kindsKey(settings.kinds), fetchedAt: now().toISOString(), records: catalogs.toRecords(outcome.topics, core.keyOf),
       skipped: core.countSkips({ [course.orgUnitId]: outcome.skips }), deadlines: outcome.deadlines, deadlinesAt: now().toISOString(),
     });

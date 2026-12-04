@@ -35,14 +35,16 @@ const isFresh = (stamp, now = Date.now()) => Boolean(stamp) && now - Date.parse(
 
 function createCatalog(file) {
   let data = null;
+  let loading = null;
   let queue = Promise.resolve();
-  const load = async () => {
-    if (data) return data;
-    try {
-      const parsed = JSON.parse(await fsp.readFile(file, 'utf8'));
-      data = parsed.version === VERSION && parsed.courses && typeof parsed.courses === 'object' ? parsed : { version: VERSION, courses: {} };
-    } catch { data = { version: VERSION, courses: {} }; }
-    return data;
+  // One shared read, so a search racing the first update cannot replace newer data with the older file.
+  const load = () => {
+    if (data) return Promise.resolve(data);
+    loading ||= fsp.readFile(file, 'utf8').then((raw) => {
+      const parsed = JSON.parse(raw);
+      return parsed.version === VERSION && parsed.courses && typeof parsed.courses === 'object' ? parsed : { version: VERSION, courses: {} };
+    }).catch(() => ({ version: VERSION, courses: {} })).then((loaded) => { data ||= loaded; return data; });
+    return loading;
   };
   const write = async () => {
     await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });

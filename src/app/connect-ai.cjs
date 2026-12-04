@@ -61,9 +61,12 @@ async function connectCommandLineTool(tool, { appExecutable, cliFile, directorie
   const { label, add, remove } = COMMANDS[tool];
   const binary = findBinary(tool, directories);
   if (!binary) return { done: false, reason: `${label} was not found on this computer.` };
-  // An older registration that points at a moved copy of the app would make `add` fail, so it is replaced.
-  await run(binary, remove).catch(() => {});
-  try { await run(binary, add(appExecutable, cliFile)); } catch (error) { return { done: false, reason: `${label} refused it: ${error.message}` }; }
+  try { await run(binary, add(appExecutable, cliFile)); } catch (first) {
+    // An existing entry (often one pointing at a moved copy of the app) makes `add` fail; replace it, but only then,
+    // so a failure for any other reason leaves a working registration alone.
+    await run(binary, remove).catch(() => {});
+    try { await run(binary, add(appExecutable, cliFile)); } catch (error) { return { done: false, reason: `${label} refused it: ${error.message || first.message}` }; }
+  }
   return { done: true, message: `${label} is connected. New ${label} sessions can use Avenue.` };
 }
 
@@ -88,14 +91,17 @@ async function connectClaudeDesktop({ appExecutable, cliFile, file = desktopConf
   const backup = `${file}.avenue-backup`;
   if (fs.existsSync(file) && !fs.existsSync(backup)) await fsp.copyFile(file, backup);
   const next = { ...config, mcpServers: { ...config.mcpServers, [SERVER]: serverEntry(appExecutable, cliFile) } };
-  await fsp.writeFile(`${file}.tmp`, JSON.stringify(next, null, 2));
-  await fsp.rename(`${file}.tmp`, file);
+  // Written beside the real file with its permissions (it can hold other servers' secrets), through a symlink if there is one.
+  const target = await fsp.realpath(file).catch(() => file);
+  const mode = await fsp.stat(target).then((stats) => stats.mode & 0o777, () => 0o600);
+  await fsp.writeFile(`${target}.tmp`, JSON.stringify(next, null, 2), { mode });
+  await fsp.rename(`${target}.tmp`, target);
   return { done: true, message: 'Claude Desktop is connected. Quit and reopen Claude Desktop to use it.' };
 }
 
 async function connect(assistant, options) {
   if (assistant === 'claudeDesktop') return connectClaudeDesktop(options);
-  if (COMMANDS[assistant]) return connectCommandLineTool(assistant, options);
+  if (Object.hasOwn(COMMANDS, assistant)) return connectCommandLineTool(assistant, options);
   throw new Error(`Unknown assistant ${assistant}.`);
 }
 
@@ -111,7 +117,7 @@ async function connections({ appExecutable, cliFile, home = os.homedir(), deskto
   return {
     claude: claudeCode ? (matches(claudeCode) ? 'connected' : 'stale') : 'off',
     claudeDesktop: desktop ? (matches(desktop) ? 'connected' : 'stale') : 'off',
-    codex: codexSection ? (codexSection.includes(JSON.stringify(cliFile)) ? 'connected' : 'stale') : 'off',
+    codex: codexSection ? (codexSection.includes(JSON.stringify(cliFile)) && codexSection.includes(JSON.stringify(appExecutable)) ? 'connected' : 'stale') : 'off',
   };
 }
 
