@@ -138,3 +138,107 @@ test('a download is dropped as a duplicate only when its bytes match, not just i
   assert.equal(again.downloaded, 0);
   assert.equal(again.adopted, 1);
 });
+
+// ---- Catalog: search without walking Avenue every time ----
+
+const { createCatalog } = require('../src/sync/avenue/catalog.cjs');
+
+const contentRequests = (requests) => requests.filter((url) => url.includes('/content/')).length;
+
+test('find answers from the catalog while it is fresh, and crawls again when stale or asked to', async () => {
+  const dir = temp();
+  const { fetchFn, requests } = createFakeAvenue();
+  const catalog = createCatalog(path.join(dir, 'catalog.json'));
+  const [course] = await a.listCourses(fetchFn);
+  let clock = new Date('2026-12-04T12:00:00Z');
+  const now = () => clock;
+  const find = (extra = {}) => a.findTopics({ fetchFn, course, words: ['slides'], manifestFile: path.join(dir, 'm.json'), catalog, now, ...extra });
+  const first = await find();
+  assert.deepEqual(first.topics.map((t) => t.id), ['100/file/11']);
+  const walked = contentRequests(requests);
+  assert.ok(walked > 0);
+  await find();
+  assert.equal(contentRequests(requests), walked, 'a second search used the catalog');
+  await find({ fresh: true });
+  assert.ok(contentRequests(requests) > walked, 'fresh: true crawls again');
+  const afterFresh = contentRequests(requests);
+  clock = new Date('2026-12-04T12:16:00Z');
+  await find();
+  assert.ok(contentRequests(requests) > afterFresh, 'a catalog older than 15 minutes is stale');
+});
+
+test('a fresh catalog needs no sign-in: ensure runs only when Avenue is actually asked', async () => {
+  const dir = temp();
+  const { fetchFn } = createFakeAvenue();
+  const catalog = createCatalog(path.join(dir, 'catalog.json'));
+  const [course] = await a.listCourses(fetchFn);
+  let ensured = 0;
+  const ensure = async () => { ensured += 1; };
+  const args = { fetchFn, course, words: [], manifestFile: path.join(dir, 'm.json'), catalog, ensure };
+  await a.findTopics(args);
+  await a.findTopics(args);
+  assert.equal(ensured, 1);
+});
+
+test('the catalog survives a restart and is rewritten by a sync pass', async () => {
+  const dir = temp();
+  const file = path.join(dir, 'catalog.json');
+  const { fetchFn, requests } = createFakeAvenue();
+  await a.runAvenueSync({ fetchFn, sleep, root: path.join(dir, 'o'), manifestFile: path.join(dir, 'm.json'), only: new Set(['100/file/10']), catalog: createCatalog(file) });
+  const reopened = createCatalog(file);
+  const [course] = await a.listCourses(fetchFn);
+  const before = contentRequests(requests);
+  const found = await a.findTopics({ fetchFn, course, words: ['syllabus'], manifestFile: path.join(dir, 'm.json'), catalog: reopened });
+  assert.equal(contentRequests(requests), before, 'the sync pass already filled it');
+  assert.deepEqual(found.topics.map((t) => [t.id, t.downloaded]), [['100/file/10', true]]);
+});
+
+test('switching a kind off makes the cached copy stale', async () => {
+  const dir = temp();
+  const { fetchFn, requests } = createFakeAvenue();
+  const catalog = createCatalog(path.join(dir, 'catalog.json'));
+  const [course] = await a.listCourses(fetchFn);
+  const args = { fetchFn, course, words: [], manifestFile: path.join(dir, 'm.json'), catalog };
+  await a.findTopics({ ...args, kinds: { file: true, link: true, html: true } });
+  const walked = contentRequests(requests);
+  await a.findTopics({ ...args, kinds: { file: true, link: true, html: false } });
+  assert.ok(contentRequests(requests) > walked);
+});
+
+test('a damaged catalog file is ignored, and concurrent updates all land', async () => {
+  const dir = temp();
+  const file = path.join(dir, 'catalog.json');
+  fs.writeFileSync(file, '{not json');
+  const catalog = createCatalog(file);
+  assert.equal(await catalog.get('1'), null);
+  await Promise.all([catalog.put('1', { code: 'A' }), catalog.put('2', { code: 'B' }), catalog.put('1', { fetchedAt: 'x' })]);
+  const stored = JSON.parse(fs.readFileSync(file, 'utf8')).courses;
+  assert.deepEqual(stored, { 1: { code: 'A', fetchedAt: 'x' }, 2: { code: 'B' } });
+});
+
+test('announcements are catalogued with their dates, and read back as text once downloaded', async () => {
+  const dir = temp();
+  const { fetchFn } = createFakeAvenue({ extras: true });
+  const catalog = createCatalog(path.join(dir, 'catalog.json'));
+  const [course] = await a.listCourses(fetchFn);
+  const found = await a.findTopics({ fetchFn, course, words: ['room'], manifestFile: path.join(dir, 'm.json'), catalog });
+  assert.deepEqual(found.topics.map((t) => [t.id, t.kind, t.revision]), [['100/announcement/55', 'announcement', '2026-12-02T12:00:00Z']]);
+  const root = path.join(dir, 'o');
+  const pass = await a.runAvenueSync({ fetchFn, sleep, root, manifestFile: path.join(dir, 'm.json'), only: new Set(['100/announcement/55']) });
+  const { extract } = require('../src/app/extract.cjs');
+  assert.match(await extract(pass.saved[0]), /The midterm moves to room 1\./);
+});
+
+test('deadlines are crawled once, cached, and carry their Avenue page', async () => {
+  const dir = temp();
+  const { fetchFn, requests } = createFakeAvenue({ extras: true });
+  const catalog = createCatalog(path.join(dir, 'catalog.json'));
+  const [course] = await a.listCourses(fetchFn);
+  const first = await a.courseDeadlines({ fetchFn, course, catalog });
+  const quiz = first.find((d) => d.id === 'quiz-7');
+  assert.equal(quiz.title, 'Quiz 3');
+  assert.match(quiz.url, /quiz_summary\.d2l\?ou=100&qi=7/);
+  const asked = requests.length;
+  await a.courseDeadlines({ fetchFn, course, catalog });
+  assert.equal(requests.length, asked, 'the second call used the cache');
+});

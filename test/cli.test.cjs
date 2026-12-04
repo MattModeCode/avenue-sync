@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 const { createApi, ApiError } = require('../src/app/api.cjs');
-const { toolList, ID_PATTERN } = require('../src/app/cli.cjs');
+const { toolList, ID_PATTERN, OPERATIONS, setLauncher } = require('../src/app/cli.cjs');
 
 const CLI = path.join(__dirname, '..', 'src', 'app', 'cli.cjs');
 const TOKEN = 'a'.repeat(64);
@@ -22,7 +22,14 @@ async function withApp(overrides, run) {
     log: () => [],
     openSettings: () => ({ opened: true }),
     setAuto: (on) => { calls.push(['auto', on]); return { autoSync: on }; },
-    find: ({ course, words }) => { calls.push(['find', course, words]); return { course, total: 1, topics: [{ id: '1/file/10', course, kind: 'file', title: 'Syllabus', module: 'Week 1', downloaded: false }] }; },
+    find: ({ course, words, limit, fresh }) => {
+      calls.push(['find', course, words, limit, fresh]);
+      return { scope: course ? 'course' : 'all', course: course || 'all courses', total: 3, matched: 1, more: 0, topics: [{ id: '1/file/10', course: 'DEMO 1A03', kind: 'file', title: 'Syllabus', module: 'Week 1', downloaded: false }] };
+    },
+    read: ({ id, offset, maxChars }) => { calls.push(['read', id, offset, maxChars]); return { id, title: 'Syllabus', path: '/r/a.pdf', text: 'Midterm on Oct 22', chars: 40, offset, next: 17 }; },
+    grep: ({ course, words, limit }) => { calls.push(['grep', course, words, limit]); return { searched: 2, skipped: 0, hits: [{ id: '1/file/10', course: 'DEMO 1A03', title: 'Syllabus', at: 5, snippet: 'Midterm on Oct 22' }] }; },
+    due: ({ course, days, fresh }) => { calls.push(['due', course, days, fresh]); return { days, items: [{ course: 'DEMO 1A03', title: 'Lab 2', dueAt: '2026-12-10T15:00:00.000Z', url: '' }] }; },
+    news: ({ course, since, limit }) => { calls.push(['news', course, since, limit]); return { matched: 1, more: 0, items: [{ id: '1/announcement/5', course: 'DEMO 1A03', title: 'Room change', date: '2026-12-02T12:00:00.000Z' }] }; },
     get: ({ ids }) => { calls.push(['get', ids]); return { downloaded: ids.length, adopted: 0, failed: 0, saved: ['/r/a.pdf'] }; },
     sync: ({ courses }) => { calls.push(['sync', courses]); return { started: ['avenue'], courses }; },
     ...overrides,
@@ -44,7 +51,59 @@ test('find passes the course and every word, and prints ids an agent can hand to
     const out = await cli(env, 'find', 'demo 1a03', 'syllabus', 'week');
     assert.equal(out.code, 0);
     assert.match(out.stdout, /1\/file\/10/);
-    assert.deepEqual(calls[0], ['find', 'demo 1a03', ['syllabus', 'week']]);
+    assert.deepEqual(calls[0], ['find', 'demo 1a03', ['syllabus', 'week'], 20, false]);
+  });
+});
+
+test('find with no course searches everything; --course and a course-like first word both name one', async () => {
+  await withApp({}, async ({ env, calls }) => {
+    await cli(env, 'find', 'syllabus', 'week');
+    await cli(env, 'find', '--course', 'calc', 'syllabus', '--limit', '5', '--fresh');
+    await cli(env, 'find', 'MATH 1ZA3');
+    assert.deepEqual(calls[0], ['find', '', ['syllabus', 'week'], 20, false]);
+    assert.deepEqual(calls[1], ['find', 'calc', ['syllabus'], 5, true]);
+    assert.deepEqual(calls[2], ['find', 'MATH 1ZA3', [], 20, false]);
+  });
+});
+
+test('the new commands reach their handlers and print compact text', async () => {
+  await withApp({}, async ({ env, calls }) => {
+    const read = await cli(env, 'read', '1/file/10', '--offset', '5', '--max', '300');
+    assert.deepEqual(calls.at(-1), ['read', '1/file/10', 5, 300]);
+    assert.match(read.stdout, /Midterm on Oct 22/);
+    assert.match(read.stdout, /continue with --offset 17/);
+    const grep = await cli(env, 'grep', 'DEMO 1A03', 'midterm');
+    assert.deepEqual(calls.at(-1), ['grep', 'DEMO 1A03', ['midterm'], 15]);
+    assert.match(grep.stdout, /1\/file\/10 \[DEMO 1A03\] Syllabus: Midterm on Oct 22/);
+    assert.match((await cli(env, 'due', '--days', '3')).stdout, /DEMO 1A03 {2}Lab 2/);
+    assert.deepEqual(calls.at(-1), ['due', '', 3, false]);
+    assert.match((await cli(env, 'news', '--since', '2026-12-01')).stdout, /1\/announcement\/5 \[DEMO 1A03\] Room change/);
+    assert.deepEqual(calls.at(-1), ['news', '', '2026-12-01', 20]);
+  });
+});
+
+test('read and grep refuse bad input before calling the app', async () => {
+  await withApp({}, async ({ env, calls }) => {
+    assert.equal((await cli(env, 'read', 'syllabus')).code, 1);
+    assert.equal((await cli(env, 'read', '1/file/10', '--offset', '-1')).code, 1);
+    assert.equal((await cli(env, 'grep')).code, 1);
+    assert.equal((await cli(env, 'find', '--limit', '0')).code, 1);
+    assert.equal(calls.length, 0);
+  });
+});
+
+test('the API rejects out-of-range numbers, bad ids and dates', async () => {
+  await withApp({}, async ({ dir }) => {
+    const port = Number(fs.readFileSync(path.join(dir, 'api-port'), 'utf8'));
+    const get = (route) => fetch(`http://127.0.0.1:${port}${route}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    assert.equal((await get('/find?limit=0')).status, 400);
+    assert.equal((await get('/find?limit=20')).status, 200);
+    assert.equal((await get('/read?id=../x')).status, 400);
+    assert.equal((await get('/read?id=1/file/10&max=5')).status, 400);
+    assert.equal((await get('/grep')).status, 400);
+    assert.equal((await get('/due?days=0')).status, 400);
+    assert.equal((await get('/news?since=tomorrowish')).status, 400);
+    assert.equal((await get('/news?since=2026-12-01')).status, 200);
   });
 });
 
@@ -137,8 +196,12 @@ test('MCP: initialize, list tools, and call find and get through the same API', 
     const byId = Object.fromEntries(replies.map((r) => [r.id, r]));
     assert.equal(replies.length, 6, 'a notification gets no reply');
     assert.ok(byId[1].result.capabilities.tools);
-    assert.ok(byId[2].result.tools.some((t) => t.name === 'avenue_find' && t.inputSchema.required.includes('course')));
-    assert.equal(JSON.parse(byId[3].result.content[0].text).topics[0].id, '1/file/10');
+    const names = byId[2].result.tools.map((t) => t.name);
+    for (const name of ['avenue_find', 'avenue_read', 'avenue_grep', 'avenue_due', 'avenue_news', 'avenue_get']) assert.ok(names.includes(name), name);
+    assert.ok(byId[2].result.tools.find((t) => t.name === 'avenue_read').inputSchema.required.includes('id'));
+    assert.deepEqual(byId[2].result.tools.find((t) => t.name === 'avenue_find').inputSchema.required, []);
+    // Compact text, not pretty JSON: this is what an assistant pays tokens for.
+    assert.match(byId[3].result.content[0].text, /^1 of 3 items in math:\n1\/file\/10 new file Week 1 \/ Syllabus$/);
     assert.deepEqual(calls.map((c) => c[0]), ['find', 'get']);
     assert.equal(byId[5].result.isError, true);
     assert.equal(byId[6].error.code, -32601);
@@ -157,4 +220,33 @@ test('every tool schema names only real parameters and never exposes open', () =
   const tools = toolList();
   assert.ok(!tools.some((t) => t.name === 'avenue_open'));
   for (const tool of tools) for (const key of tool.inputSchema.required) assert.ok(key in tool.inputSchema.properties);
+});
+
+// ---- Starting the app on demand ----
+
+test('with the app not running, a command starts it once in the background and then succeeds', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'avenue-launch-'));
+  process.env.AVENUE_SYNC_DATA = dir;
+  const api = createApi({ token: TOKEN, handlers: { status: () => ({ root: '/r', autoSync: false, avenue: { running: false, session: 'signed-in' } }) } });
+  let launches = 0;
+  try {
+    setLauncher(() => {
+      launches += 1;
+      // The app takes a moment, then writes its port and token as the real one does.
+      void api.listen().then((port) => setTimeout(() => { fs.writeFileSync(path.join(dir, 'api-port'), String(port)); fs.writeFileSync(path.join(dir, 'api-token'), TOKEN); }, 300));
+      return true;
+    });
+    const status = await OPERATIONS.status.run({});
+    assert.equal(status.root, '/r');
+    assert.equal(launches, 1);
+  } finally { setLauncher(null); delete process.env.AVENUE_SYNC_DATA; await api.close(); }
+});
+
+test('when the app cannot be started the original not-running error stands', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'avenue-nolaunch-'));
+  process.env.AVENUE_SYNC_DATA = dir;
+  try {
+    setLauncher(() => false);
+    await assert.rejects(() => OPERATIONS.status.run({}), (error) => error.exitCode === 2 && /not running/.test(error.message));
+  } finally { setLauncher(null); delete process.env.AVENUE_SYNC_DATA; }
 });

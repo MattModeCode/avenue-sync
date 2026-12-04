@@ -21,12 +21,12 @@ test('the shim works end to end with node standing in for the app binary', { ski
   const cliFile = syncCliCopy(dir);
   const shim = path.join(dir, 'avenue');
   fs.writeFileSync(shim, shimText(process.execPath, cliFile), { mode: 0o755 });
-  assert.match(execFileSync(shim, ['help'], { encoding: 'utf8' }), /avenue find COURSE/);
+  assert.match(execFileSync(shim, ['help'], { encoding: 'utf8' }), /avenue find \[COURSE\]/);
 });
 
 test('MCP registration uses absolute paths and the node-mode variable, for Claude Code, Codex and Claude Desktop', () => {
   const m = mcpCommands('/Applications/Avenue Sync.app/Contents/MacOS/Avenue Sync', '/data/cli/avenue.cjs');
-  assert.match(m.claudeCode, /^claude mcp add --env ELECTRON_RUN_AS_NODE=1 avenue -- /);
+  assert.match(m.claudeCode, /^claude mcp add --scope user --env ELECTRON_RUN_AS_NODE=1 avenue -- /);
   assert.match(m.codex, /^codex mcp add avenue --env ELECTRON_RUN_AS_NODE=1 -- /);
   const desktop = JSON.parse(m.claudeDesktop).mcpServers.avenue;
   assert.deepEqual(desktop.args, ['/data/cli/avenue.cjs', 'mcp']);

@@ -18,5 +18,6 @@ contextBridge.exposeInMainWorld('avenue', Object.freeze({
   relative: (root, folder) => invoke('avenue:relative', { root, folder }),
   openFolder: () => invoke('avenue:open-folder'),
   installCli: () => invoke('avenue:install-cli'),
+  connect: (assistant) => invoke('avenue:connect', assistant),
   onLog: (callback) => ipcRenderer.on('avenue:log', (_event, value) => callback(value)),
 }));
