@@ -81,6 +81,8 @@ async function request(method, route, body, timeoutMs) {
 
 // Starts the app in the background, with no window and without taking focus. False when it cannot be started here.
 function launchApp() {
+  // Tests and scripts that must never start the real app set this.
+  if (process.env.AVENUE_SYNC_NO_LAUNCH) return false;
   const { spawn } = require('node:child_process');
   let command;
   if (process.platform === 'darwin') {

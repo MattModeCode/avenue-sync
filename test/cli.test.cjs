@@ -39,7 +39,7 @@ async function withApp(overrides, run) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'avenue-cli-'));
   fs.writeFileSync(path.join(dir, 'api-port'), String(port));
   fs.writeFileSync(path.join(dir, 'api-token'), TOKEN);
-  try { await run({ dir, calls, env: { ...process.env, AVENUE_SYNC_DATA: dir } }); } finally { await api.close(); }
+  try { await run({ dir, calls, env: { ...process.env, AVENUE_SYNC_DATA: dir, AVENUE_SYNC_NO_LAUNCH: '1' } }); } finally { await api.close(); }
 }
 
 const cli = (env, ...args) => new Promise((resolve) => {
@@ -223,6 +223,13 @@ test('every tool schema names only real parameters and never exposes open', () =
 });
 
 // ---- Starting the app on demand ----
+
+test('the real launcher refuses to start anything when AVENUE_SYNC_NO_LAUNCH is set', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'avenue-nolaunch-env-'));
+  const out = await cli({ ...process.env, AVENUE_SYNC_DATA: dir, AVENUE_SYNC_NO_LAUNCH: '1' }, 'status');
+  assert.equal(out.code, 2);
+  assert.match(out.stderr, /not running/);
+});
 
 test('with the app not running, a command starts it once in the background and then succeeds', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'avenue-launch-'));
