@@ -26,23 +26,26 @@ Get them from the [latest release](../../releases/latest). The apps are not sign
 ## Set up
 
 1. Open Avenue Sync and enter your MacID and password. Sign-in is automatic from then on. If Microsoft asks for a code, the app tells you.
-2. Under **Connect your AI**, press **Copy** next to your assistant and run or paste it once. Claude Code and Codex take it as a command in a terminal; Claude Desktop takes it in `claude_desktop_config.json`. The text already holds the exact paths, so nothing else needs installing, not even Node.
-3. Optional: press **Install the avenue command** to also get `avenue` in your terminal. Any assistant that can run commands can then use `avenue help`.
+2. Under **Connect your AI**, press **Connect** next to your assistant: Claude Code, ChatGPT Codex or Claude Desktop. The app registers itself; if it cannot (the assistant is not installed), it shows the exact text to copy instead. Nothing else needs installing, not even Node.
+3. Optional: press **Install** under Terminal command to also get `avenue` in your terminal.
 
-Now ask it: *"Download the syllabus for DEMO 1A03."*
+Now ask it: *"What does the DEMO 1A03 syllabus say about the midterm?"*
 
 ## The command
 
 ```bash
-avenue courses                              # your active courses
-avenue find "DEMO 1A03" syllabus            # search a course, no download
+avenue find syllabus                        # search every course, no download
+avenue find "DEMO 1A03" midterm             # or just one course
+avenue read 100/file/10                     # the text of that item, in pieces
+avenue grep midterm                         # search inside downloaded files
+avenue due                                  # deadlines in the next 14 days
+avenue news                                 # recent announcements
 avenue get 100/file/10                      # download exactly that item
-avenue get "DEMO 1A03" syllabus --all-matches
 avenue sync --wait                          # everything new
 avenue auto on                              # keep everything up to date
 ```
 
-Every command takes `--json`. Exit codes: 0 done, 1 error, 2 the app is not running.
+Search results are cached for 15 minutes (`--fresh` skips that). Add `--json` for machine-readable output. Exit codes: 0 done, 1 error, 2 the app could not be started. If the app is not running, the command starts it in the background first.
 
 ## Your data
 
