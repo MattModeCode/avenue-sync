@@ -242,3 +242,24 @@ test('deadlines are crawled once, cached, and carry their Avenue page', async ()
   await a.courseDeadlines({ fetchFn, course, catalog });
   assert.equal(requests.length, asked, 'the second call used the cache');
 });
+
+test('a catalog that cannot be written never breaks a search, a deadline lookup or a sync pass', async () => {
+  const dir = temp();
+  const broken = { get: async () => null, put: async () => { throw new Error('EPERM: antivirus has the file open'); } };
+  const { fetchFn } = createFakeAvenue({ extras: true });
+  const [course] = await a.listCourses(fetchFn);
+  const found = await a.findTopics({ fetchFn, course, words: ['syllabus'], manifestFile: path.join(dir, 'm.json'), catalog: broken });
+  assert.equal(found.topics.length, 1);
+  assert.ok((await a.courseDeadlines({ fetchFn, course, catalog: broken })).length > 0);
+  const pass = await a.runAvenueSync({ fetchFn, sleep, root: path.join(dir, 'o'), manifestFile: path.join(dir, 'm.json'), only: new Set(['100/file/10']), catalog: broken });
+  assert.equal(pass.downloaded, 1);
+});
+
+test('a read racing the first update cannot bring back older data', async () => {
+  const dir = temp();
+  const file = path.join(dir, 'catalog.json');
+  fs.writeFileSync(file, JSON.stringify({ version: 1, courses: { 1: { code: 'OLD' } } }));
+  const catalog = createCatalog(file);
+  await Promise.all([catalog.get('1'), catalog.put('2', { code: 'NEW' }), catalog.get('2')]);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).courses).sort(), ['1', '2']);
+});

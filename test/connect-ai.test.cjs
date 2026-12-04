@@ -13,10 +13,15 @@ const CLI = '/data/cli/avenue.cjs';
 const posix = { skip: process.platform === 'win32' };
 
 // A stand-in for `claude` or `codex` that records its arguments and can be told to refuse.
-function fakeTool(dir, name, { refuseAdd = false } = {}) {
+function fakeTool(dir, name, { refuseAdd = false, refuseUntilRemoved = false } = {}) {
   const log = path.join(dir, `${name}.log`);
   const file = path.join(dir, name);
-  fs.writeFileSync(file, `#!/bin/sh\necho "$@" >> '${log}'\n${refuseAdd ? 'case "$2" in add) echo "boom: already broken" >&2; exit 1;; esac' : ''}\nexit 0\n`, { mode: 0o755 });
+  const removed = path.join(dir, `${name}.removed`);
+  const rules = [
+    refuseAdd ? 'case "$2" in add) echo "boom: already broken" >&2; exit 1;; esac' : '',
+    refuseUntilRemoved ? `case "$2" in remove) touch '${removed}';; add) [ -f '${removed}' ] || { echo "already exists" >&2; exit 1; };; esac` : '',
+  ].join('\n');
+  fs.writeFileSync(file, `#!/bin/sh\necho "$@" >> '${log}'\n${rules}\nexit 0\n`, { mode: 0o755 });
   return { log, lines: () => fs.readFileSync(log, 'utf8').trim().split('\n') };
 }
 
@@ -34,22 +39,26 @@ test('the search covers places a Finder-launched app would miss', () => {
   if (process.platform !== 'win32') assert.ok(dirs.includes('/opt/homebrew/bin'));
 });
 
-test('Claude Code is registered for the user (not one folder), replacing an older entry first', posix, async () => {
+test('Claude Code is registered for the user (not one folder), with a single add when nothing is in the way', posix, async () => {
   const dir = temp();
   const tool = fakeTool(dir, 'claude');
   const result = await ai.connect('claude', { appExecutable: APP, cliFile: CLI, directories: [dir] });
   assert.equal(result.done, true);
-  assert.deepEqual(tool.lines(), [
-    'mcp remove --scope user avenue',
-    `mcp add --scope user --env ELECTRON_RUN_AS_NODE=1 avenue -- ${APP} ${CLI} mcp`,
-  ]);
+  assert.deepEqual(tool.lines(), [`mcp add --scope user --env ELECTRON_RUN_AS_NODE=1 avenue -- ${APP} ${CLI} mcp`]);
+});
+
+test('an existing entry is replaced only after the first add is refused', posix, async () => {
+  const dir = temp();
+  const tool = fakeTool(dir, 'claude', { refuseUntilRemoved: true });
+  assert.equal((await ai.connect('claude', { appExecutable: APP, cliFile: CLI, directories: [dir] })).done, true);
+  assert.deepEqual(tool.lines().map((line) => line.split(' ').slice(0, 2).join(' ')), ['mcp add', 'mcp remove', 'mcp add']);
 });
 
 test('Codex uses its own command shape', posix, async () => {
   const dir = temp();
   const tool = fakeTool(dir, 'codex');
   assert.equal((await ai.connect('codex', { appExecutable: APP, cliFile: CLI, directories: [dir] })).done, true);
-  assert.equal(tool.lines()[1], `mcp add avenue --env ELECTRON_RUN_AS_NODE=1 -- ${APP} ${CLI} mcp`);
+  assert.equal(tool.lines()[0], `mcp add avenue --env ELECTRON_RUN_AS_NODE=1 -- ${APP} ${CLI} mcp`);
 });
 
 test('a missing program and a refusal both come back with a reason, never a throw', posix, async () => {
@@ -109,6 +118,26 @@ test('connections reads each assistant\'s own config: connected, stale (app move
   assert.equal((await ai.connections({ appExecutable: APP, cliFile: CLI, home, desktopFile })).codex, 'connected');
 });
 
-test('an unknown assistant is refused', async () => {
+test('an unknown assistant is refused, including names that exist on every object', async () => {
   await assert.rejects(() => ai.connect('gemini', { appExecutable: APP, cliFile: CLI }), /Unknown assistant/);
+  await assert.rejects(() => ai.connect('toString', { appExecutable: APP, cliFile: CLI }), /Unknown assistant/);
+});
+
+test('Claude Desktop: the file keeps its permissions and a symlinked file stays a symlink', posix, async () => {
+  const dir = temp();
+  const real = path.join(dir, 'real.json');
+  const link = path.join(dir, 'claude_desktop_config.json');
+  fs.writeFileSync(real, '{}', { mode: 0o600 });
+  fs.symlinkSync(real, link);
+  assert.equal((await ai.connectClaudeDesktop({ appExecutable: APP, cliFile: CLI, file: link })).done, true);
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+  assert.equal(fs.statSync(real).mode & 0o777, 0o600);
+  assert.ok(JSON.parse(fs.readFileSync(real, 'utf8')).mcpServers.avenue);
+});
+
+test('Codex counts as connected only when both the app and the command file match', async () => {
+  const home = temp();
+  fs.mkdirSync(path.join(home, '.codex'));
+  fs.writeFileSync(path.join(home, '.codex', 'config.toml'), `[mcp_servers.avenue]\ncommand = "/old/Avenue Sync"\nargs = [${JSON.stringify(CLI)}, "mcp"]\n`);
+  assert.equal((await ai.connections({ appExecutable: APP, cliFile: CLI, home, desktopFile: null })).codex, 'stale');
 });

@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 const { createApi, ApiError } = require('../src/app/api.cjs');
-const { toolList, ID_PATTERN, OPERATIONS, setLauncher } = require('../src/app/cli.cjs');
+const { toolList, ID_PATTERN, OPERATIONS, setLauncher, splitCourse, unreachable } = require('../src/app/cli.cjs');
 
 const CLI = path.join(__dirname, '..', 'src', 'app', 'cli.cjs');
 const TOKEN = 'a'.repeat(64);
@@ -129,7 +129,7 @@ test('get takes ids, and refuses plain words unless --all-matches is given', asy
 
 test('get --all-matches finds, then downloads only what is not already on disk', async () => {
   await withApp({}, async ({ env, calls }) => {
-    assert.equal((await cli(env, 'get', 'math', 'syllabus', '--all-matches')).code, 0);
+    assert.equal((await cli(env, 'get', 'MATH 1ZA3', 'syllabus', '--all-matches')).code, 0);
     assert.deepEqual(calls.map((c) => c[0]), ['find', 'get']);
   });
 });
@@ -249,4 +249,24 @@ test('when the app cannot be started the original not-running error stands', asy
     setLauncher(() => false);
     await assert.rejects(() => OPERATIONS.status.run({}), (error) => error.exitCode === 2 && /not running/.test(error.message));
   } finally { setLauncher(null); delete process.env.AVENUE_SYNC_DATA; }
+});
+
+test('a timeout means busy, not down: only a refused connection triggers a launch', () => {
+  const timeout = unreachable(Object.assign(new Error('x'), { name: 'TimeoutError' }));
+  assert.equal(timeout.exitCode, 1);
+  assert.match(timeout.message, /busy/);
+  assert.equal(unreachable(new TypeError('fetch failed')).exitCode, 2);
+});
+
+test('a year is not a course id, and bulk download must name a course', async () => {
+  assert.deepEqual(splitCourse(['2026', 'midterm'], {}), ['', ['2026', 'midterm']]);
+  assert.deepEqual(splitCourse(['784008', 'midterm'], {}), ['784008', ['midterm']]);
+  assert.deepEqual(splitCourse(['MATH 1ZA3', 'lab'], {}), ['MATH 1ZA3', ['lab']]);
+  assert.deepEqual(splitCourse(['lab'], { course: 'math' }), ['math', ['lab']]);
+  await withApp({}, async ({ env, calls }) => {
+    const refused = await cli(env, 'get', 'syllabus', '--all-matches');
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, /name one course/);
+    assert.equal(calls.length, 0);
+  });
 });

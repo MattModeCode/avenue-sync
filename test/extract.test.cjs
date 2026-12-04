@@ -64,3 +64,11 @@ test('findLines needs every word on one line and cuts a snippet', () => {
   assert.match(hits[0].snippet, /midterm is on Oct 22/);
   assert.equal(text.slice(hits[0].at, hits[0].at + 7), 'midterm');
 });
+
+test('a file that cannot be parsed is reported without crashing the caller, and the PDF path runs in a child process', async () => {
+  const dir = temp();
+  const file = put(dir, 'broken.pdf', 'this is not a pdf');
+  await assert.rejects(() => extract(file));
+  const good = put(dir, 'ok.pdf', pdf(['Child process line']));
+  assert.match(await extract(good), /Child process line/);
+});

@@ -84,7 +84,7 @@ function createApi({ token, handlers }) {
     if (key === 'GET /news') {
       const since = url.searchParams.get('since') || '';
       if (since && Number.isNaN(Date.parse(since))) throw new ApiError('since must be a date like 2026-12-01.');
-      return [200, await handlers.news({ course: url.searchParams.get('course') || '', since, limit: number(url, 'limit', FIND_LIMIT, 1, MAX_LIMIT) })];
+      return [200, await handlers.news({ course: url.searchParams.get('course') || '', since, limit: number(url, 'limit', FIND_LIMIT, 1, MAX_LIMIT), fresh: url.searchParams.get('fresh') === '1' })];
     }
     if (key === 'POST /open') return [200, handlers.openSettings()];
     if (key === 'POST /auto') {
