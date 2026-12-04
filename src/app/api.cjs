@@ -11,6 +11,11 @@ const MAX_IDS = 500;
 const ID_PATTERN = /^\d+\/[a-z-]+\/[^/\s]+$/;
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 5000;
+const FIND_LIMIT = 20;
+const READ_CHARS = 8000;
+const MAX_READ_CHARS = 50000;
+const DUE_DAYS = 14;
+const MAX_DUE_DAYS = 400;
 
 class ApiError extends Error {
   constructor(message, code = 400) { super(message); this.code = code; }
@@ -38,6 +43,16 @@ function readBody(request) {
   });
 }
 
+// A whole-number query parameter within bounds, or its default when absent.
+function number(url, name, fallback, min, max) {
+  const raw = url.searchParams.get(name);
+  if (raw === null || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < min || value > max) throw new ApiError(`${name} must be a whole number from ${min} to ${max}.`);
+  return value;
+}
+const words = (url) => (url.searchParams.get('q') || '').split(/\s+/).filter(Boolean);
+
 function createApi({ token, handlers }) {
   async function route(request, url) {
     const key = `${request.method} ${url.pathname}`;
@@ -49,10 +64,27 @@ function createApi({ token, handlers }) {
       return [200, { files: await handlers.files({ course: url.searchParams.get('course') || '', limit }) }];
     }
     if (key === 'GET /find') {
-      const course = url.searchParams.get('course') || '';
-      if (!course) throw new ApiError('Name a course with ?course=.');
-      const words = (url.searchParams.get('q') || '').split(/\s+/).filter(Boolean);
-      return [200, await handlers.find({ course, words })];
+      return [200, await handlers.find({
+        course: url.searchParams.get('course') || '', words: words(url),
+        limit: number(url, 'limit', FIND_LIMIT, 1, MAX_LIMIT), fresh: url.searchParams.get('fresh') === '1',
+      })];
+    }
+    if (key === 'GET /read') {
+      const id = url.searchParams.get('id') || '';
+      if (!ID_PATTERN.test(id)) throw new ApiError('Send ?id= as returned by find, like 12345/file/678.');
+      return [200, await handlers.read({ id, offset: number(url, 'offset', 0, 0, Number.MAX_SAFE_INTEGER), maxChars: number(url, 'max', READ_CHARS, 200, MAX_READ_CHARS) })];
+    }
+    if (key === 'GET /grep') {
+      if (!words(url).length) throw new ApiError('Give at least one word with ?q=.');
+      return [200, await handlers.grep({ course: url.searchParams.get('course') || '', words: words(url), limit: number(url, 'limit', 15, 1, 200) })];
+    }
+    if (key === 'GET /due') {
+      return [200, await handlers.due({ course: url.searchParams.get('course') || '', days: number(url, 'days', DUE_DAYS, 1, MAX_DUE_DAYS), fresh: url.searchParams.get('fresh') === '1' })];
+    }
+    if (key === 'GET /news') {
+      const since = url.searchParams.get('since') || '';
+      if (since && Number.isNaN(Date.parse(since))) throw new ApiError('since must be a date like 2026-12-01.');
+      return [200, await handlers.news({ course: url.searchParams.get('course') || '', since, limit: number(url, 'limit', FIND_LIMIT, 1, MAX_LIMIT) })];
     }
     if (key === 'POST /open') return [200, handlers.openSettings()];
     if (key === 'POST /auto') {

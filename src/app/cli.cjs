@@ -14,24 +14,31 @@ const LONG_MS = 10 * 60 * 1000;
 const POLL_MS = 3 * 1000;
 const WAIT_LIMIT_MS = 6 * 60 * 60 * 1000;
 const ID_PATTERN = /^\d+\/[a-z-]+\/[^/\s]+$/;
+const COURSE_LIKE = /^(\d{4,}|[A-Za-z&]{2,}\s\d\w*)$/;
+const START_WAIT_MS = 30 * 1000;
+const START_POLL_MS = 400;
+const ALL_MATCHES_LIMIT = 5000;
 const EXIT = Object.freeze({ error: 1, notRunning: 2 });
 
-const USAGE = `avenue: find and download McMaster Avenue course files through the Avenue Sync app.
+const USAGE = `avenue: find, read and download McMaster Avenue course files through the Avenue Sync app.
 
-  avenue status                              sign-in state, automatic sync setting and last sync
-  avenue courses                             your active courses, with file counts and folders
-  avenue find COURSE [WORDS...]              list what Avenue holds (all words must match title, kind or module)
-  avenue get ID...                           download exactly those items (ids come from find)
+  avenue find [COURSE] WORDS...      search titles on Avenue (all your courses unless COURSE is given); prints ids
+  avenue read ID [--offset N]        the text of one item (downloads it first if needed), in pieces; --max N sets the size
+  avenue grep [COURSE] WORDS...      search inside the text of downloaded files
+  avenue due [COURSE] [--days N]     deadlines in the next N days (default 14)
+  avenue news [COURSE] [--since D]   recent announcements; read one with its id
+  avenue get ID...                   download exactly those items (ids come from find); prints the saved paths
   avenue get COURSE WORDS... --all-matches   find, then download every match
-  avenue sync [COURSE...] [--wait]           download everything new (every enabled course, or the ones named)
-  avenue files [COURSE] [--limit N]          what has been downloaded, newest first
-  avenue auto on|off                         switch automatic background sync
-  avenue log                                 recent activity
-  avenue open                                open the app window
-  avenue mcp                                 serve these as MCP tools on stdin/stdout
+  avenue courses                     your active courses, with file counts and folders
+  avenue files [COURSE] [--limit N]  what has been downloaded, newest first
+  avenue sync [COURSE...] [--wait]   download everything new (every enabled course, or the ones named)
+  avenue auto on|off                 switch automatic background sync
+  avenue status | log | open         sign-in state, recent activity, the app window
+  avenue mcp                         serve these as MCP tools on stdin/stdout
 
-Add --json to any command for machine-readable output. COURSE is a course code, an Avenue id, or a unique
-part of its code or name, in any case. Exit codes: 0 done, 1 error, 2 the app is not running.`;
+COURSE is a course code like "MATH 1ZA3", an Avenue id, or --course X with a unique part of its code or name.
+Add --json for machine-readable output, --fresh to skip the 15-minute cache. Exit codes: 0 done, 1 error, 2 the app
+is not running (the command starts it in the background first).`;
 
 class CliError extends Error {
   constructor(message, code = EXIT.error) { super(message); this.exitCode = code; }
@@ -51,7 +58,7 @@ function connection() {
   } catch { throw new CliError('Avenue Sync is not running. Open it from your Applications folder or Start menu, then try again.', EXIT.notRunning); }
 }
 
-async function call(method, route, body, timeoutMs = SHORT_MS) {
+async function request(method, route, body, timeoutMs) {
   const { port, token } = connection();
   let response;
   try {
@@ -63,6 +70,41 @@ async function call(method, route, body, timeoutMs = SHORT_MS) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new CliError(data.error || `Request failed (${response.status}).`);
   return data;
+}
+
+// Starts the app in the background, with no window and without taking focus. False when it cannot be started here.
+function launchApp() {
+  const { spawn } = require('node:child_process');
+  let command;
+  if (process.platform === 'darwin') command = ['open', ['-g', '-a', 'Avenue Sync', '--args', '--hidden']];
+  else if (process.platform === 'win32') {
+    const exe = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Avenue Sync', 'Avenue Sync.exe');
+    if (!fs.existsSync(exe)) return false;
+    command = [exe, ['--hidden']];
+  } else return false;
+  try { spawn(command[0], command[1], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref(); return true; } catch { return false; }
+}
+
+let launcher = launchApp;
+// For tests: replaces how the app is started.
+const setLauncher = (fn) => { launcher = fn || launchApp; };
+
+async function startApp() {
+  if (!launcher()) return false;
+  const until = Date.now() + START_WAIT_MS;
+  while (Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, START_POLL_MS));
+    try { await request('GET', '/status', undefined, SHORT_MS); return true; } catch (error) { if (error.exitCode !== EXIT.notRunning) return true; }
+  }
+  return false;
+}
+
+// An assistant should never have to ask the student to open the app: if it is not running, it is started once.
+async function call(method, route, body, timeoutMs = SHORT_MS) {
+  try { return await request(method, route, body, timeoutMs); } catch (error) {
+    if (error.exitCode !== EXIT.notRunning || !(await startApp())) throw error;
+    return request(method, route, body, timeoutMs);
+  }
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -85,9 +127,34 @@ const OPERATIONS = {
   status: { about: 'Sign-in state, auto-sync setting and last sync time.', params: {}, run: () => call('GET', '/status') },
   courses: { about: 'The active Avenue courses, with downloaded file counts, sizes and folders.', params: {}, run: async () => (await call('GET', '/courses')).courses },
   find: {
-    about: 'Search one course on Avenue without downloading. Every word must appear in an item title, kind or module path. Returns item ids for get.',
-    params: { course: { type: 'string', required: true, about: 'Course code, Avenue id, or a unique part of its code or name.' }, query: { type: 'string', about: 'Space-separated words; empty lists everything.' } },
-    run: ({ course, query = '' }) => call('GET', `/find?${new URLSearchParams({ course, q: query })}`, undefined, LONG_MS),
+    about: 'Search item titles, kinds and module paths on Avenue without downloading (all enabled courses unless course is given). Every word must match. Returns ids for read and get.',
+    params: {
+      query: { type: 'string', about: 'Space-separated words; empty lists everything.' },
+      course: { type: 'string', about: 'Limit to one course: code, Avenue id, or a unique part of its name.' },
+      limit: { type: 'number', about: 'Most items to return (default 20).' },
+      fresh: { type: 'boolean', about: 'Skip the 15-minute cache.' },
+    },
+    run: ({ course = '', query = '', limit = 20, fresh = false }) => call('GET', `/find?${new URLSearchParams({ course, q: query, limit: String(limit), ...(fresh ? { fresh: '1' } : {}) })}`, undefined, LONG_MS),
+  },
+  read: {
+    about: 'The text of one item (PDF, Word, PowerPoint, Excel, page, announcement), downloading it first if needed. Long items come in pieces: pass the returned next as offset.',
+    params: { id: { type: 'string', required: true, about: 'Item id from find, like 12345/file/678.' }, offset: { type: 'number', about: 'Character to start at (default 0).' }, max: { type: 'number', about: 'Characters to return (default 8000, most 50000).' } },
+    run: ({ id, offset = 0, max = 8000 }) => call('GET', `/read?${new URLSearchParams({ id, offset: String(offset), max: String(max) })}`, undefined, LONG_MS),
+  },
+  grep: {
+    about: 'Search inside the text of files already downloaded. Every word must be on one line. Returns ids and snippets.',
+    params: { query: { type: 'string', required: true, about: 'Space-separated words.' }, course: { type: 'string', about: 'Limit to one course.' }, limit: { type: 'number', about: 'Most hits (default 15).' } },
+    run: ({ course = '', query, limit = 15 }) => call('GET', `/grep?${new URLSearchParams({ course, q: query, limit: String(limit) })}`, undefined, LONG_MS),
+  },
+  due: {
+    about: 'Assignment, quiz and calendar deadlines in the next days, soonest first.',
+    params: { days: { type: 'number', about: 'How far ahead (default 14).' }, course: { type: 'string', about: 'Limit to one course.' }, fresh: { type: 'boolean', about: 'Skip the 15-minute cache.' } },
+    run: ({ course = '', days = 14, fresh = false }) => call('GET', `/due?${new URLSearchParams({ course, days: String(days), ...(fresh ? { fresh: '1' } : {}) })}`, undefined, LONG_MS),
+  },
+  news: {
+    about: 'Recent announcements, newest first. Read one with read and its id.',
+    params: { course: { type: 'string', about: 'Limit to one course.' }, since: { type: 'string', about: 'Only on or after this date, like 2026-12-01.' }, limit: { type: 'number', about: 'Most items (default 20).' } },
+    run: ({ course = '', since = '', limit = 20 }) => call('GET', `/news?${new URLSearchParams({ course, since, limit: String(limit) })}`, undefined, LONG_MS),
   },
   get: {
     about: 'Download exactly the items with these ids (from find). Returns the file path of every item, including ones already downloaded, and lists any ids not found.',
@@ -122,34 +189,72 @@ const pad = (rows) => {
   return rows.map((row) => row.map((cell, column) => String(cell).padEnd(widths[column])).join('  ').trimEnd()).join('\n');
 };
 
+const VALUE_FLAGS = { '--limit': 'limit', '--offset': 'offset', '--max': 'max', '--days': 'days', '--since': 'since', '--course': 'course', '-c': 'course' };
+const NUMBER_FLAGS = new Set(['limit', 'offset', 'max', 'days']);
+
 function parse(argv) {
-  const flags = { json: false, wait: false, all: false, limit: 20 };
+  const flags = { json: false, wait: false, all: false, fresh: false };
   const positional = [];
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--json') flags.json = true;
     else if (arg === '--wait') flags.wait = true;
+    else if (arg === '--fresh') flags.fresh = true;
     else if (arg === '--all-matches') flags.all = true;
-    else if (arg === '--limit') flags.limit = Number(argv[++i]);
-    else if (arg.startsWith('--')) throw new CliError(`Unknown option ${arg}.\n${USAGE}`);
+    else if (VALUE_FLAGS[arg]) {
+      const name = VALUE_FLAGS[arg];
+      const value = argv[++i];
+      if (value === undefined) throw new CliError(`${arg} needs a value.`);
+      flags[name] = NUMBER_FLAGS.has(name) ? Number(value) : value;
+      if (NUMBER_FLAGS.has(name) && (!Number.isInteger(flags[name]) || flags[name] < (name === 'offset' ? 0 : 1))) throw new CliError(`${arg} must be a whole number${name === 'offset' ? '' : ' above zero'}.`);
+    } else if (arg.startsWith('--')) throw new CliError(`Unknown option ${arg}.\n${USAGE}`);
     else positional.push(arg);
   }
-  if (!Number.isInteger(flags.limit) || flags.limit < 1) throw new CliError('--limit must be a positive whole number.');
   return { flags, positional };
 }
 
+// A leading argument that looks like a course ("MATH 1ZA3", an id) names the course; --course always does.
+function splitCourse(positional, flags) {
+  if (flags.course) return [flags.course, positional];
+  if (positional.length && COURSE_LIKE.test(positional[0])) return [positional[0], positional.slice(1)];
+  return ['', positional];
+}
+
+const day = (iso) => (iso ? new Date(iso).toLocaleDateString('en-CA') : '');
+const when2 = (iso) => (iso ? new Date(iso).toLocaleString('en-CA', { dateStyle: 'short', timeStyle: 'short', hour12: false }) : '');
+
+// Compact on purpose: these lines are what an assistant reads, so there is no padding and no repeated field names.
 const TEXT = {
   status: (d) => [`Download folder: ${d.root}`, `Automatic sync: ${d.autoSync ? 'on' : 'off'}`,
     `Avenue: ${d.avenue.running ? 'syncing' : d.avenue.error ? `error: ${d.avenue.error}` : `last ok ${when(d.avenue.lastOkAt)}`} (sign-in ${d.avenue.session})`].join('\n'),
   courses: (rows) => (rows.length ? pad([['COURSE', 'ON', 'FILES', 'SIZE', 'LAST SYNC', 'NAME'], ...rows.map((c) => [c.code, c.enabled ? 'yes' : 'no', c.files, mb(c.bytes), when(c.lastSyncedAt), c.name])]) : 'No courses yet. Sign in first.'),
-  find: (d) => (d.topics.length ? `${d.topics.length} of ${d.total} items in ${d.course}:\n${pad(d.topics.map((t) => [t.id, t.downloaded ? 'have' : 'new', t.kind, t.module ? `${t.module} / ${t.title}` : t.title]))}` : `Nothing matched in ${d.course} (${d.total} items).`),
+  find: (d) => {
+    if (!d.topics.length) return `Nothing matched in ${d.course} (${d.total} items).`;
+    const rows = d.topics.map((t) => `${t.id} ${t.downloaded ? 'have' : 'new'} ${t.kind} ${d.scope === 'all' ? `[${t.course}] ` : ''}${t.module ? `${t.module} / ${t.title}` : t.title}`);
+    return `${d.matched} of ${d.total} items in ${d.course}:\n${rows.join('\n')}${d.more ? `\n+${d.more} more (raise --limit)` : ''}`;
+  },
+  read: (d) => `${d.title} (${d.id})\n${d.path}\n${d.offset}-${d.offset + d.text.length} of ${d.chars} chars${d.next === null ? ' (end)' : `, continue with --offset ${d.next}`}\n\n${d.text}`,
+  grep: (d) => `${d.hits.length ? d.hits.map((h) => `${h.id} [${h.course}] ${h.title}: ${h.snippet}`).join('\n') : 'No matches.'}\nSearched ${d.searched} files${d.skipped ? `, ${d.skipped} not searched (unreadable or out of time; ask again to continue)` : ''}.`,
+  due: (d) => (d.items.length ? d.items.map((i) => `${when2(i.dueAt)}  ${i.course}  ${i.title}`).join('\n') : `Nothing due in the next ${d.days} days.`),
+  news: (d) => (d.items.length ? `${d.items.map((i) => `${day(i.date)} ${i.id} [${i.course}] ${i.title}`).join('\n')}${d.more ? `\n+${d.more} more` : ''}` : 'No announcements.'),
   get: (d) => `Downloaded ${d.downloaded}, already on disk ${(d.adopted || 0) + (d.alreadyHad || 0)}${d.failed ? `, failed ${d.failed}` : ''}${d.missing?.length ? `, not found ${d.missing.length} (${d.missing.join(', ')})` : ''}.${d.saved.length ? `\n${d.saved.join('\n')}` : ''}`,
   files: (rows) => (rows.length ? pad(rows.map((f) => [f.course, f.kind, f.title, f.path])) : 'No files yet.'),
   log: (events) => events.slice(-30).map((e) => `${new Date(e.time).toLocaleTimeString()}  ${e.message}`).join('\n'),
 };
 
 async function command(name, positional, flags) {
-  if (name === 'find') return OPERATIONS.find.run({ course: positional[0] || '', query: positional.slice(1).join(' ') });
+  if (name === 'find') { const [course, words] = splitCourse(positional, flags); return OPERATIONS.find.run({ course, query: words.join(' '), limit: flags.limit, fresh: flags.fresh }); }
+  if (name === 'read') {
+    if (positional.length !== 1 || !ID_PATTERN.test(positional[0])) throw new CliError('Use: avenue read ID (ids come from `avenue find`).');
+    return OPERATIONS.read.run({ id: positional[0], offset: flags.offset, max: flags.max });
+  }
+  if (name === 'grep') {
+    const [course, words] = splitCourse(positional, flags);
+    if (!words.length) throw new CliError('Use: avenue grep [COURSE] WORDS...');
+    return OPERATIONS.grep.run({ course, query: words.join(' '), limit: flags.limit });
+  }
+  if (name === 'due') return OPERATIONS.due.run({ course: positional[0] || flags.course || '', days: flags.days, fresh: flags.fresh });
+  if (name === 'news') return OPERATIONS.news.run({ course: positional[0] || flags.course || '', since: flags.since, limit: flags.limit });
   if (name === 'files') return OPERATIONS.files.run({ course: positional[0] || '', limit: flags.limit });
   if (name === 'sync') return OPERATIONS.sync.run({ courses: positional, wait: flags.wait });
   if (name === 'auto') {
@@ -163,8 +268,8 @@ async function command(name, positional, flags) {
 async function getByIdsOrSearch(positional, flags) {
   if (positional.length && positional.every((arg) => ID_PATTERN.test(arg))) return OPERATIONS.get.run({ ids: positional });
   if (!flags.all) throw new CliError('Give item ids from `avenue find`, or COURSE WORDS... with --all-matches.');
-  const [course, ...words] = positional;
-  const found = await OPERATIONS.find.run({ course, query: words.join(' ') });
+  const [course, words] = splitCourse(positional, flags);
+  const found = await OPERATIONS.find.run({ course, query: words.join(' '), limit: ALL_MATCHES_LIMIT });
   const ids = found.topics.filter((topic) => !topic.downloaded).map((topic) => topic.id);
   if (!ids.length) return { downloaded: 0, adopted: found.topics.length, failed: 0, saved: [] };
   return OPERATIONS.get.run({ ids });
@@ -200,7 +305,7 @@ function toolList() {
 async function handleRpc(message) {
   const { id, method, params = {} } = message;
   if (method === 'initialize') {
-    return { protocolVersion: typeof params.protocolVersion === 'string' ? params.protocolVersion : PROTOCOL, capabilities: { tools: {} }, serverInfo: { name: 'avenue-sync', version: '1.0' } };
+    return { protocolVersion: typeof params.protocolVersion === 'string' ? params.protocolVersion : PROTOCOL, capabilities: { tools: {} }, serverInfo: { name: 'avenue-sync', version: '1.1' } };
   }
   if (method === 'ping') return {};
   if (method === 'tools/list') return { tools: toolList() };
@@ -209,7 +314,8 @@ async function handleRpc(message) {
     const op = OPERATIONS[name];
     if (!op || name === 'open') return { isError: true, content: [{ type: 'text', text: `Unknown tool ${params.name}.` }] };
     try {
-      return { content: [{ type: 'text', text: JSON.stringify(await op.run(params.arguments || {}), null, 2) }] };
+      const data = await op.run(params.arguments || {});
+      return { content: [{ type: 'text', text: TEXT[name] ? TEXT[name](data) : JSON.stringify(data) }] };
     } catch (error) {
       return { isError: true, content: [{ type: 'text', text: error.message }] };
     }
@@ -249,4 +355,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { OPERATIONS, parse, handleRpc, toolList, dataDirectory, ID_PATTERN };
+module.exports = { OPERATIONS, TEXT, parse, splitCourse, handleRpc, toolList, dataDirectory, setLauncher, ID_PATTERN };

@@ -8,6 +8,7 @@ const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const core = require('./core.cjs');
 const { fitRelative } = require('../path-fit.cjs');
+const catalogs = require('./catalog.cjs');
 
 const DOWNLOAD_ATTEMPTS = 3;
 const RETRY_BASE_MS = 800;
@@ -139,32 +140,50 @@ function resolveCourse(courses, wanted) {
 
 // Topics whose title, kind or module path contain every word, case-insensitive.
 function matchTopics(topics, words = []) {
-  const wanted = words.map((word) => String(word).toLowerCase()).filter(Boolean);
-  return topics.filter((topic) => {
-    const haystack = `${topic.title} ${topic.kind} ${topic.modulePath.join(' ')} ${topic.suggestedFileName || ''}`.toLowerCase();
-    return wanted.every((word) => haystack.includes(word));
-  });
+  const matches = catalogs.wordMatcher(words);
+  return topics.filter((topic) => matches(`${topic.title} ${topic.kind} ${topic.modulePath.join(' ')} ${topic.suggestedFileName || ''}`));
+}
+
+// What a course holds, from the catalog while it is fresh, otherwise crawled from Avenue (and remembered).
+// `ensure` runs only when Avenue is actually needed, so a cached answer works with no sign-in at all.
+async function courseCatalog({ fetchFn, course, catalog = null, ensure = async () => {}, kinds, fresh = false, now = () => new Date() }) {
+  const wanted = kinds || core.DEFAULT_SETTINGS.kinds;
+  const cached = await catalog?.get(course.orgUnitId);
+  if (cached && !fresh && cached.kinds === catalogs.kindsKey(wanted) && catalogs.isFresh(cached.fetchedAt, now().getTime())) return cached;
+  await ensure();
+  const outcome = await newCrawler(fetchFn, { ...core.DEFAULT_SETTINGS, kinds: wanted }).crawlCourse(course);
+  const entry = {
+    code: course.code, kinds: catalogs.kindsKey(wanted), fetchedAt: now().toISOString(),
+    records: catalogs.toRecords(outcome.topics, core.keyOf), skipped: core.countSkips({ [course.orgUnitId]: outcome.skips }),
+    deadlines: outcome.deadlines, deadlinesAt: now().toISOString(),
+  };
+  await catalog?.put(course.orgUnitId, entry);
+  return entry;
 }
 
 // What a course holds on Avenue, so a person or an agent can choose before anything is downloaded.
-async function findTopics({ fetchFn, course, words = [], manifestFile, kinds }) {
-  const crawler = newCrawler(fetchFn, { ...core.DEFAULT_SETTINGS, kinds: kinds || core.DEFAULT_SETTINGS.kinds });
+async function findTopics({ course, words = [], manifestFile, ...rest }) {
   const manifest = await loadManifest(manifestFile);
-  const outcome = await crawler.crawlCourse(course);
-  const matched = matchTopics(outcome.topics, words);
+  const entry = await courseCatalog({ course, ...rest });
   return {
     course: course.code,
-    total: outcome.topics.length,
-    skipped: core.countSkips({ [course.orgUnitId]: outcome.skips }),
-    topics: matched.map((topic) => ({
-      id: core.keyOf(topic),
-      course: course.code,
-      kind: topic.kind,
-      title: topic.title,
-      module: topic.modulePath.join(' / '),
-      downloaded: manifest.entries[core.keyOf(topic)]?.status === 'ok',
+    total: entry.records.length,
+    skipped: entry.skipped,
+    topics: catalogs.matchRecords(entry.records, words).map((record) => ({
+      id: record.id, course: course.code, kind: record.kind, title: record.title, module: record.module, revision: record.revision,
+      downloaded: manifest.entries[record.id]?.status === 'ok',
     })),
   };
+}
+
+// Deadlines only: a lighter crawl than a whole course, remembered for as long as the catalog is fresh.
+async function courseDeadlines({ fetchFn, course, catalog = null, ensure = async () => {}, kinds, fresh = false, now = () => new Date() }) {
+  const cached = await catalog?.get(course.orgUnitId);
+  if (cached?.deadlines && !fresh && catalogs.isFresh(cached.deadlinesAt, now().getTime())) return cached.deadlines;
+  await ensure();
+  const { deadlines } = await newCrawler(fetchFn, { ...core.DEFAULT_SETTINGS, kinds: kinds || core.DEFAULT_SETTINGS.kinds }).crawlDeadlines(course);
+  await catalog?.put(course.orgUnitId, { code: course.code, deadlines, deadlinesAt: now().toISOString() });
+  return deadlines;
 }
 
 // One pass: crawl the wanted courses, plan against the ledger, download what is new.
@@ -174,7 +193,7 @@ async function runAvenueSync(deps) {
   const {
     fetchFn, root, manifestFile, log = () => {}, setProgress = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
     now = () => new Date(), platform = process.platform, overrides = {}, pick = () => ({ enabled: true, destination: '' }),
-    only = null, index = null, onCourses = () => {},
+    only = null, index = null, onCourses = () => {}, catalog = null,
   } = deps;
   const settings = { ...core.DEFAULT_SETTINGS, ...overrides, concurrency: CONCURRENCY };
   const crawler = newCrawler(fetchFn, settings);
@@ -196,6 +215,11 @@ async function runAvenueSync(deps) {
   for (const course of courses) {
     const outcome = await crawler.crawlCourse(course);
     if (outcome.skips.length) skips[course.orgUnitId] = outcome.skips;
+    // The pass already walked the course, so the catalog is refreshed for free.
+    await catalog?.put(course.orgUnitId, {
+      code: course.code, kinds: catalogs.kindsKey(settings.kinds), fetchedAt: now().toISOString(), records: catalogs.toRecords(outcome.topics, core.keyOf),
+      skipped: core.countSkips({ [course.orgUnitId]: outcome.skips }), deadlines: outcome.deadlines, deadlinesAt: now().toISOString(),
+    });
     const plan = core.planCourse(course, outcome.topics, manifest, settings);
     unchanged += plan.unchanged;
     const destination = pick(course)?.destination || '';
@@ -281,4 +305,4 @@ function summarize(result) {
   return `Avenue sync: ${parts.join(', ')} across ${result.courses} course${result.courses === 1 ? '' : 's'}.${tail}`;
 }
 
-module.exports = { AVENUE_ORIGIN, listCourses, resolveCourse, matchTopics, findTopics, runAvenueSync, summarize, resolveTarget, loadManifest };
+module.exports = { AVENUE_ORIGIN, listCourses, resolveCourse, matchTopics, findTopics, courseCatalog, courseDeadlines, runAvenueSync, summarize, resolveTarget, loadManifest };

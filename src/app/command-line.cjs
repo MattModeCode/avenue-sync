@@ -47,7 +47,7 @@ function shimText(appExecutable, cliFile) {
 function mcpCommands(appExecutable, cliFile) {
   const run = `${quote(appExecutable)} ${quote(cliFile)} mcp`;
   return {
-    claudeCode: `claude mcp add --env ELECTRON_RUN_AS_NODE=1 avenue -- ${run}`,
+    claudeCode: `claude mcp add --scope user --env ELECTRON_RUN_AS_NODE=1 avenue -- ${run}`,
     codex: `codex mcp add avenue --env ELECTRON_RUN_AS_NODE=1 -- ${run}`,
     claudeDesktop: JSON.stringify({ mcpServers: { avenue: { command: appExecutable, args: [cliFile, 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } } } }),
   };

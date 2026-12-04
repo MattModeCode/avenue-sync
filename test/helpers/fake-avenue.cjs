@@ -8,7 +8,8 @@ const missing = () => new Response('', { status: 404 });
 
 const FILES = { 10: 'syllabus bytes', 11: 'lecture one bytes' };
 
-function createFakeAvenue() {
+// `extras: true` adds an announcement and a quiz due in a week to course 100 (kept off so other tests' counts stay put).
+function createFakeAvenue({ extras = false } = {}) {
   const requests = [];
   const fetchFn = async (url) => {
     requests.push(url);
@@ -30,6 +31,10 @@ function createFakeAvenue() {
         { Id: 11, Title: 'Lecture 1 slides', Type: 1, TopicType: 1, Url: '/content/enforced/100/lec1.pdf', LastModifiedDate: '2026-09-02T00:00:00Z' },
       ]);
     }
+    if (extras && pathname.endsWith('/100/news/')) {
+      return json([{ Id: 55, Title: 'Room change', Body: { Html: '<p>The midterm moves to <b>room 1</b>.</p>' }, LastModifiedDate: '2026-12-02T12:00:00Z' }]);
+    }
+    if (extras && pathname.endsWith('/100/quizzes/')) return json({ Objects: [{ QuizId: 7, Name: 'Quiz 3', DueDate: new Date(Date.now() + 7 * 864e5).toISOString() }] });
     const download = pathname.match(/\/100\/topics\/files\/download\/(\d+)\/DirectFileTopicDownload$/);
     if (download && FILES[download[1]]) return new Response(FILES[download[1]], { status: 200, headers: { 'content-type': 'application/pdf' } });
     return missing();

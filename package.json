@@ -29,5 +29,8 @@
     "esbuild": "^0.28.2"
   },
   "author": "MattModeCode",
-  "homepage": "https://github.com/MattModeCode/avenue-sync"
+  "homepage": "https://github.com/MattModeCode/avenue-sync",
+  "dependencies": {
+    "officeparser": "^8.9.0"
+  }
 }

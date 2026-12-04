@@ -15,6 +15,9 @@ mac:
   category: public.app-category.productivity
   icon: assets/icon.png
   identity: null
+  # A tray app: no Dock icon, so starting it in the background for an assistant is invisible.
+  extendInfo:
+    LSUIElement: true
   target:
     - { target: dmg, arch: [arm64, x64] }
 dmg:

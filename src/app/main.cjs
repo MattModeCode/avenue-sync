@@ -19,17 +19,27 @@ const settingsModel = require('./settings.cjs');
 const { createApi, ApiError } = require('./api.cjs');
 const { buildFiles, buildCourses } = require('./report.cjs');
 const { buildIndex } = require('./dedupe.cjs');
-const { installCommandLine, commandLineStatus, syncCliCopy } = require('./command-line.cjs');
+const { createCatalog, wordMatcher } = require('../sync/avenue/catalog.cjs');
+const extractor = require('./extract.cjs');
+const { installCommandLine, commandLineStatus, syncCliCopy, isTemporaryLocation } = require('./command-line.cjs');
+const connectAi = require('./connect-ai.cjs');
 
 const SETTINGS_FILE = 'settings.json';
 const COURSES_FILE = 'courses.json';
 const MANIFEST_FILE = 'avenue-manifest.json';
+const CATALOG_FILE = 'catalog.json';
+const TEXT_CACHE_DIR = 'text-cache';
+const COURSE_LIST_TTL_MS = 6 * 60 * 60 * 1000;
+const GREP_BUDGET_MS = 40 * 1000;
+const GREP_SNIPPETS_PER_FILE = 2;
 const FETCH_TIMEOUT_MS = 2 * 60 * 1000;
 const SYNC_TIMEOUT_MINUTES = 6 * 60;
 const LOG_LIMIT = 100;
 const STATUS_TEXT_LIMIT = 80;
 
 const smokeTest = process.argv.includes('--smoke-test');
+// Started by the `avenue` command for an assistant: stay in the tray, show no window.
+const startedHidden = process.argv.includes('--hidden');
 app.setName('Avenue Sync');
 if (smokeTest) app.setPath('userData', path.join(os.tmpdir(), `avenue-sync-smoke-${process.pid}`));
 if (!smokeTest && !app.requestSingleInstanceLock()) app.exit(0);
@@ -44,6 +54,8 @@ let sessions;
 let scheduler;
 let activity = [];
 let health = { at: null, text: 'Not synced yet', error: '' };
+let catalog;
+let texts;
 let running = 0;
 const avenueLock = createLock();
 const hidden = createHiddenBrowser({ BrowserWindow, session, log });
@@ -97,6 +109,15 @@ async function liveCourses() {
 }
 
 const courseView = () => buildCourses(settings, cachedCourses(), readManifest());
+
+// The course list, from disk while it is recent, so most questions need no trip to Avenue. A stale list is still used offline.
+async function knownCourses() {
+  const saved = readJson(userFile(COURSES_FILE));
+  const fresh = saved?.courses?.length && Date.now() - Date.parse(saved.fetchedAt) < COURSE_LIST_TTL_MS;
+  if (fresh) return saved.courses;
+  try { return await liveCourses(); } catch (error) { if (saved?.courses?.length) return saved.courses; throw error; }
+}
+const enabled = (courses) => courses.filter((course) => settingsModel.courseSetting(settings, course.orgUnitId).enabled);
 
 // ---- Sign-in ----
 
@@ -165,6 +186,7 @@ async function runPass({ only = null, pick = (course) => settingsModel.courseSet
     only,
     index: await buildIndex(root),
     onCourses: rememberCourses,
+    catalog,
     log,
   });
   log(avenue.summarize(result), result.failed ? 'error' : 'success');
@@ -202,9 +224,22 @@ function createScheduling() {
 
 // ---- Local API (for the avenue command and its MCP server) ----
 
+const exists = (file) => fs.promises.access(file).then(() => true, () => false);
+const usable = async (entry) => entry?.status === 'ok' && entry.savedAs && await exists(entry.savedAs);
+const downloadPick = (course) => ({ enabled: true, destination: settingsModel.courseSetting(settings, course.orgUnitId).destination });
+
 function apiHandlers() {
   const fetchAvenue = (url) => sessions.fetch('avenue', url);
-  const resolve = async (name) => avenue.resolveCourse(await liveCourses(), name);
+  // One course when named, otherwise every course that is switched on. A name missing from the saved list may be a new enrolment.
+  const targets = async (name) => {
+    if (!name) return enabled(await knownCourses());
+    try { return [avenue.resolveCourse(await knownCourses(), name)]; } catch (error) {
+      if (!/^No course matches/.test(error.message)) throw error;
+      return [avenue.resolveCourse(await liveCourses(), name)];
+    }
+  };
+  const lookup = (target, fresh) => ({ fetchFn: fetchAvenue, course: target, catalog, ensure: requireSession, kinds: settings.kinds, fresh });
+  const refused = (error) => { throw error instanceof ApiError ? error : new ApiError(error.message); };
   return {
     status: () => ({
       root: rootFolder(), autoSync: settings.autoSync,
@@ -218,15 +253,86 @@ function apiHandlers() {
     log: () => activity,
     openSettings: () => { showSettings(); return { opened: true }; },
     setAuto: (on) => { saveSettings({ ...settings, autoSync: on }); return { autoSync: settings.autoSync }; },
-    find: async ({ course, words }) => {
+    find: async ({ course, words, limit, fresh }) => {
       try {
-        const target = await resolve(course);
-        return await avenue.findTopics({ fetchFn: fetchAvenue, course: target, words, manifestFile: userFile(MANIFEST_FILE), kinds: settings.kinds });
-      } catch (error) { throw error instanceof ApiError ? error : new ApiError(error.message); }
+        const found = [];
+        for (const target of await targets(course)) found.push(await avenue.findTopics({ ...lookup(target, fresh), words, manifestFile: userFile(MANIFEST_FILE) }));
+        const topics = found.flatMap((result) => result.topics);
+        return {
+          scope: course ? 'course' : 'all', course: course ? found[0].course : 'all courses', total: found.reduce((sum, result) => sum + result.total, 0),
+          matched: topics.length, more: Math.max(0, topics.length - limit), skipped: found.reduce((sum, result) => sum + result.skipped, 0), topics: topics.slice(0, limit),
+        };
+      } catch (error) { return refused(error); }
     },
     get: async ({ ids }) => {
-      const result = await tracked(() => runPass({ only: new Set(ids), pick: (course) => ({ enabled: true, destination: settingsModel.courseSetting(settings, course.orgUnitId).destination }) })).catch((error) => { throw new ApiError(error.message); });
+      const result = await tracked(() => runPass({ only: new Set(ids), pick: downloadPick })).catch((error) => { throw new ApiError(error.message); });
       return { downloaded: result.downloaded, adopted: result.adopted, alreadyHad: result.have, failed: result.failed, missing: result.missing, saved: result.saved };
+    },
+    // The text of one item, downloading it first if it is not on disk yet, in pieces an assistant can page through.
+    read: async ({ id, offset, maxChars }) => {
+      try {
+        let entry = readManifest()?.entries?.[id];
+        if (!(await usable(entry))) {
+          const result = await tracked(() => runPass({ only: new Set([id]), pick: downloadPick }));
+          if (result.missing.includes(id)) throw new ApiError(`No item ${id}. Ids come from find.`, 404);
+          entry = readManifest()?.entries?.[id];
+          if (!(await usable(entry))) throw new ApiError(`${id} could not be downloaded. See avenue log.`, 502);
+        }
+        if (!extractor.canRead(entry.savedAs)) throw new ApiError(`${path.basename(entry.savedAs)} cannot be read as text. It is saved at ${entry.savedAs}.`, 415);
+        const { text } = await texts.textOf(entry.savedAs);
+        return { id, title: entry.title, path: entry.savedAs, ...extractor.slice(text, offset, maxChars) };
+      } catch (error) { return refused(error); }
+    },
+    // Searches the text of what is already downloaded, within a time budget so one call cannot run for minutes.
+    grep: async ({ course, words, limit }) => {
+      try {
+        const courses = cachedCourses().length ? cachedCourses() : await knownCourses();
+        const only = course ? avenue.resolveCourse(courses, course) : null;
+        const codeOf = new Map(courses.map((c) => [c.orgUnitId, c.code]));
+        const matches = wordMatcher(words);
+        const deadline = Date.now() + GREP_BUDGET_MS;
+        const hits = [];
+        let searched = 0;
+        let skipped = 0;
+        for (const [id, entry] of Object.entries(readManifest()?.entries || {})) {
+          if (hits.length >= limit) break;
+          if (entry.status !== 'ok' || !entry.savedAs || !extractor.canRead(entry.savedAs) || (only && entry.courseId !== only.orgUnitId)) continue;
+          if (Date.now() > deadline) { skipped += 1; continue; }
+          let text;
+          try { text = (await texts.textOf(entry.savedAs)).text; } catch { skipped += 1; continue; }
+          searched += 1;
+          for (const hit of extractor.findLines(text, matches, words, GREP_SNIPPETS_PER_FILE)) {
+            if (hits.length < limit) hits.push({ id, course: codeOf.get(entry.courseId) || entry.courseId, title: entry.title, at: hit.at, snippet: hit.snippet });
+          }
+        }
+        return { searched, skipped, hits };
+      } catch (error) { return refused(error); }
+    },
+    due: async ({ course, days, fresh }) => {
+      try {
+        const now = Date.now();
+        const horizon = now + days * 24 * 60 * 60 * 1000;
+        const items = [];
+        for (const target of await targets(course)) {
+          for (const deadline of await avenue.courseDeadlines(lookup(target, fresh))) {
+            const at = Date.parse(deadline.dueAt);
+            if (at >= now && at <= horizon) items.push({ course: target.code, title: deadline.title, dueAt: deadline.dueAt, url: deadline.url || '' });
+          }
+        }
+        return { days, items: items.sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt)) };
+      } catch (error) { return refused(error); }
+    },
+    news: async ({ course, since, limit }) => {
+      try {
+        const from = since ? Date.parse(since) : 0;
+        const items = [];
+        for (const target of await targets(course)) {
+          const entry = await avenue.courseCatalog(lookup(target, false));
+          for (const record of entry.records) if (record.kind === 'announcement' && (Date.parse(record.revision) || 0) >= from) items.push({ id: record.id, course: target.code, title: record.title, date: record.revision });
+        }
+        items.sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0));
+        return { matched: items.length, more: Math.max(0, items.length - limit), items: items.slice(0, limit) };
+      } catch (error) { return refused(error); }
     },
     sync: async ({ courses }) => {
       if (running > 0 || scheduler.isRunning('avenue')) throw new ApiError('A sync is already running.', 409);
@@ -235,9 +341,7 @@ function apiHandlers() {
         const list = await liveCourses().catch((error) => { throw new ApiError(error.message, 409); });
         try { wanted = new Set(courses.map((name) => avenue.resolveCourse(list, name).orgUnitId)); } catch (error) { throw new ApiError(error.message); }
       }
-      const pick = wanted
-        ? (course) => (wanted.has(course.orgUnitId) ? { enabled: true, destination: settingsModel.courseSetting(settings, course.orgUnitId).destination } : null)
-        : undefined;
+      const pick = wanted ? (course) => (wanted.has(course.orgUnitId) ? downloadPick(course) : null) : undefined;
       void tracked(() => runPass({ pick })).catch((error) => log(`Avenue sync stopped: ${error.message}`, 'error'));
       return { started: ['avenue'], courses: wanted ? courses : [] };
     },
@@ -296,7 +400,7 @@ function createTray() {
 function showSettings() {
   if (win && !win.isDestroyed()) { win.show(); win.focus(); return; }
   win = new BrowserWindow({
-    width: 760, height: 820, minWidth: 560, title: 'Avenue Sync', show: true,
+    width: 620, height: 800, minWidth: 440, title: 'Avenue Sync', show: true,
     icon: path.join(__dirname, '..', '..', 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -312,11 +416,14 @@ const handle = (channel, fn) => ipcMain.handle(channel, async (_event, value) =>
   try { return { ok: true, value: await fn(value) }; } catch (error) { return { ok: false, error: error.message }; }
 });
 
+const connectionPaths = () => ({ appExecutable: process.execPath, cliFile: syncCliCopy(app.getPath('userData')) });
+
 function registerIpc() {
   handle('avenue:initial', async () => ({
     settings, activity, courses: courseView(), hasPassword: await store.hasPassword('mcmaster'), kinds: settingsModel.KINDS,
     status: sessions.status('avenue'), running: running > 0, health, version: app.getVersion(),
     commandLine: commandLineStatus({ userData: app.getPath('userData'), appExecutable: process.execPath }), platform: process.platform,
+    connections: await connectAi.connections(connectionPaths()),
   }));
   handle('avenue:save', (next) => saveSettings(next));
   handle('avenue:password', async (password) => {
@@ -335,11 +442,19 @@ function registerIpc() {
   });
   handle('avenue:relative', ({ root, folder }) => settingsModel.confineDestination(folder, root));
   handle('avenue:open-folder', () => shell.openPath(rootFolder()));
+  handle('avenue:connect', async (assistant) => {
+    if (isTemporaryLocation(process.execPath)) throw new Error('Move Avenue Sync to your Applications folder and open it from there first.');
+    const paths = connectionPaths();
+    const result = await connectAi.connect(assistant, paths);
+    return { result, connections: await connectAi.connections(paths) };
+  });
   handle('avenue:install-cli', () => installCommandLine({ userData: app.getPath('userData'), appExecutable: process.execPath }));
 }
 
 app.whenReady().then(async () => {
   store = new SettingsStore(app.getPath('userData'), safeStorage);
+  catalog = createCatalog(userFile(CATALOG_FILE));
+  texts = extractor.createTextStore(userFile(TEXT_CACHE_DIR));
   try { settings = loadSettings(); } catch (error) {
     dialog.showErrorBox('Avenue Sync', error.message);
     app.exit(1);
@@ -355,7 +470,7 @@ app.whenReady().then(async () => {
   if (smokeTest) { log('Smoke test passed.'); setTimeout(() => app.exit(0), 500); return; }
   sessions.start();
   void scheduler.start();
-  if (!settings.macId || !(await store.hasPassword('mcmaster'))) showSettings();
+  if (!startedHidden && (!settings.macId || !(await store.hasPassword('mcmaster')))) showSettings();
 });
 
 // A tray app stays alive with no window.
