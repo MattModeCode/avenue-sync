@@ -19,7 +19,7 @@ const settingsModel = require('./settings.cjs');
 const { createApi, ApiError } = require('./api.cjs');
 const { buildFiles, buildCourses } = require('./report.cjs');
 const { buildIndex } = require('./dedupe.cjs');
-const { createCatalog, wordMatcher } = require('../sync/avenue/catalog.cjs');
+const { createCatalog, wordMatcher, uniqueDeadlines } = require('../sync/avenue/catalog.cjs');
 const extractor = require('./extract.cjs');
 const { installCommandLine, commandLineStatus, syncCliCopy, isTemporaryLocation } = require('./command-line.cjs');
 const connectAi = require('./connect-ai.cjs');
@@ -330,7 +330,7 @@ function apiHandlers() {
             if (at >= now && at <= horizon) items.push({ course: target.code, title: deadline.title, dueAt: deadline.dueAt, url: deadline.url || '' });
           }
         }
-        return { days, items: items.sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt)) };
+        return { days, items: uniqueDeadlines(items).sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt)) };
       } catch (error) { return refused(error); }
     },
     news: async ({ course, since, limit, fresh }) => {

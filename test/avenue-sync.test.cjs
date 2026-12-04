@@ -263,3 +263,14 @@ test('a read racing the first update cannot bring back older data', async () => 
   await Promise.all([catalog.get('1'), catalog.put('2', { code: 'NEW' }), catalog.get('2')]);
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).courses).sort(), ['1', '2']);
 });
+
+test('the same deadline reported twice (folder and calendar) is listed once', () => {
+  const { uniqueDeadlines } = require('../src/sync/avenue/catalog.cjs');
+  const items = [
+    { course: 'A', title: 'Assignment 4', dueAt: '2026-12-10T23:59:00.000Z' },
+    { course: 'A', title: ' assignment 4 ', dueAt: '2026-12-10T23:59:00Z' },
+    { course: 'B', title: 'Assignment 4', dueAt: '2026-12-10T23:59:00.000Z' },
+    { course: 'A', title: 'Assignment 4', dueAt: '2026-12-11T23:59:00.000Z' },
+  ];
+  assert.equal(uniqueDeadlines(items).length, 3);
+});
