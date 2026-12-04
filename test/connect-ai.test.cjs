@@ -35,7 +35,7 @@ test('findBinary returns an executable file and skips a plain one', posix, () =>
 
 test('the search covers places a Finder-launched app would miss', () => {
   const dirs = ai.searchDirectories('/Users/x');
-  assert.ok(dirs.includes('/Users/x/.local/bin'));
+  assert.ok(dirs.includes(path.join('/Users/x', '.local', 'bin')));
   if (process.platform !== 'win32') assert.ok(dirs.includes('/opt/homebrew/bin'));
 });
 
