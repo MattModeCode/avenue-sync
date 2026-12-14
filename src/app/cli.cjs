@@ -84,6 +84,9 @@ function launchApp() {
   // Tests and scripts that must never start the real app set this.
   if (process.env.AVENUE_SYNC_NO_LAUNCH) return false;
   const { spawn } = require('node:child_process');
+  // Packaged MCP runs under Electron in Node mode. Start the desktop app in normal mode.
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
   let command;
   if (process.platform === 'darwin') {
     // `open` reports a missing app only after it has returned, so check first rather than wait for a launch that never happens.
@@ -95,7 +98,7 @@ function launchApp() {
     if (!fs.existsSync(exe)) return false;
     command = [exe, ['--hidden']];
   } else return false;
-  try { spawn(command[0], command[1], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref(); return true; } catch { return false; }
+  try { spawn(command[0], command[1], { env, detached: true, stdio: 'ignore' }).on('error', () => {}).unref(); return true; } catch { return false; }
 }
 
 let launcher = launchApp;
@@ -136,6 +139,11 @@ async function waitForSync() {
 }
 
 // One table of operations: the command line and the MCP server both run these.
+const courseParam = { type: 'string', pattern: '\\S', about: 'Limit to one course: code, Avenue id, or a unique part of its name.' };
+const freshParam = { type: 'boolean', about: 'Skip the 15-minute cache.' };
+const limitParam = { type: 'integer', minimum: 1, maximum: ALL_MATCHES_LIMIT, about: 'Most items to return (default 20).' };
+const itemId = { type: 'string', pattern: ID_PATTERN.source };
+
 const OPERATIONS = {
   status: { about: 'Sign-in state, auto-sync setting and last sync time.', params: {}, run: () => call('GET', '/status') },
   courses: { about: 'The active Avenue courses, with downloaded file counts, sizes and folders.', params: {}, run: async () => (await call('GET', '/courses')).courses },
@@ -143,40 +151,38 @@ const OPERATIONS = {
     about: 'Search item titles, kinds and module paths on Avenue without downloading (all enabled courses unless course is given). Every word must match. Returns ids for read and get.',
     params: {
       query: { type: 'string', about: 'Space-separated words; empty lists everything.' },
-      course: { type: 'string', about: 'Limit to one course: code, Avenue id, or a unique part of its name.' },
-      limit: { type: 'number', about: 'Most items to return (default 20).' },
-      fresh: { type: 'boolean', about: 'Skip the 15-minute cache.' },
+      course: courseParam, limit: limitParam, fresh: freshParam,
     },
     run: ({ course = '', query = '', limit = 20, fresh = false }) => call('GET', `/find?${new URLSearchParams({ course, q: query, limit: String(limit), ...(fresh ? { fresh: '1' } : {}) })}`, undefined, LONG_MS),
   },
   read: {
     about: 'The text of one item (PDF, Word, PowerPoint, Excel, page, announcement), downloading it first if needed. Long items come in pieces: pass the returned next as offset.',
-    params: { id: { type: 'string', required: true, about: 'Item id from find, like 12345/file/678.' }, offset: { type: 'number', about: 'Character to start at (default 0).' }, max: { type: 'number', about: 'Characters to return (default 8000, most 50000).' } },
+    params: { id: { ...itemId, required: true, about: 'Item id from find, like 12345/file/678.' }, offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER, about: 'Character to start at (default 0).' }, max: { type: 'integer', minimum: 200, maximum: 50000, about: 'Characters to return (default 8000, most 50000).' } },
     run: ({ id, offset = 0, max = 8000 }) => call('GET', `/read?${new URLSearchParams({ id, offset: String(offset), max: String(max) })}`, undefined, LONG_MS),
   },
   grep: {
     about: 'Search inside the text of files already downloaded. Every word must be on one line. Returns ids and snippets.',
-    params: { query: { type: 'string', required: true, about: 'Space-separated words.' }, course: { type: 'string', about: 'Limit to one course.' }, limit: { type: 'number', about: 'Most hits (default 15).' } },
+    params: { query: { type: 'string', pattern: '\\S', required: true, about: 'Space-separated words.' }, course: courseParam, limit: { type: 'integer', minimum: 1, maximum: 200, about: 'Most hits (default 15).' } },
     run: ({ course = '', query, limit = 15 }) => call('GET', `/grep?${new URLSearchParams({ course, q: query, limit: String(limit) })}`, undefined, LONG_MS),
   },
   due: {
     about: 'Assignment, quiz and calendar deadlines in the next days, soonest first.',
-    params: { days: { type: 'number', about: 'How far ahead (default 14).' }, course: { type: 'string', about: 'Limit to one course.' }, fresh: { type: 'boolean', about: 'Skip the 15-minute cache.' } },
+    params: { days: { type: 'integer', minimum: 1, maximum: 400, about: 'How far ahead (default 14).' }, course: courseParam, fresh: freshParam },
     run: ({ course = '', days = 14, fresh = false }) => call('GET', `/due?${new URLSearchParams({ course, days: String(days), ...(fresh ? { fresh: '1' } : {}) })}`, undefined, LONG_MS),
   },
   news: {
     about: 'Recent announcements, newest first. Read one with read and its id.',
-    params: { course: { type: 'string', about: 'Limit to one course.' }, since: { type: 'string', about: 'Only on or after this date, like 2026-12-01.' }, limit: { type: 'number', about: 'Most items (default 20).' } },
-    run: ({ course = '', since = '', limit = 20 }) => call('GET', `/news?${new URLSearchParams({ course, since, limit: String(limit) })}`, undefined, LONG_MS),
+    params: { course: courseParam, since: { type: 'string', format: 'date', about: 'Only on or after this date, like 2026-12-01.' }, limit: limitParam, fresh: freshParam },
+    run: ({ course = '', since = '', limit = 20, fresh = false }) => call('GET', `/news?${new URLSearchParams({ course, since, limit: String(limit), ...(fresh ? { fresh: '1' } : {}) })}`, undefined, LONG_MS),
   },
   get: {
     about: 'Download exactly the items with these ids (from find). Returns the file path of every item, including ones already downloaded, and lists any ids not found.',
-    params: { ids: { type: 'array', required: true, about: 'Item ids as returned by find, like 12345/file/678.' } },
+    params: { ids: { type: 'array', items: itemId, minItems: 1, maxItems: 500, required: true, about: 'Item ids as returned by find, like 12345/file/678.' } },
     run: ({ ids }) => call('POST', '/get', { ids }, LONG_MS),
   },
   sync: {
     about: 'Download everything new for the enabled courses, or only the named ones. With wait, returns when finished.',
-    params: { courses: { type: 'array', about: 'Course names to limit the sync to.' }, wait: { type: 'boolean', about: 'Wait for the sync to finish.' } },
+    params: { courses: { type: 'array', items: { type: 'string', pattern: '\\S' }, minItems: 1, about: 'Course names to limit the sync to. Omit only for a full sync.' }, wait: { type: 'boolean', about: 'Wait for the sync to finish.' } },
     run: async ({ courses = [], wait = false }) => {
       const started = await call('POST', '/sync', { courses });
       if (!wait) return started;
@@ -185,7 +191,7 @@ const OPERATIONS = {
   },
   files: {
     about: 'Files already downloaded, newest first.',
-    params: { course: { type: 'string', about: 'Limit to one course.' }, limit: { type: 'number', about: 'How many (default 20).' } },
+    params: { course: { type: 'string', about: 'Course code or part of it.' }, limit: limitParam },
     run: async ({ course = '', limit = 20 }) => (await call('GET', `/files?${new URLSearchParams({ course, limit: String(limit) })}`)).files,
   },
   auto: { about: 'Turn automatic background sync of every enabled course on or off.', params: { on: { type: 'boolean', required: true, about: 'true to download everything automatically.' } }, run: ({ on }) => call('POST', '/auto', { on }) },
@@ -247,7 +253,7 @@ const TEXT = {
     return `${d.matched} of ${d.total} items in ${d.course}:\n${rows.join('\n')}${d.more ? `\n+${d.more} more (raise --limit)` : ''}`;
   },
   read: (d) => `${d.title} (${d.id})\n${d.path}\n${d.offset}-${d.offset + d.text.length} of ${d.chars} chars${d.next === null ? ' (end)' : `, continue with --offset ${d.next}`}\n\n${d.text}`,
-  grep: (d) => `${d.hits.length ? d.hits.map((h) => `${h.id} [${h.course}] ${h.title}: ${h.snippet}`).join('\n') : 'No matches.'}\nSearched ${d.searched} files${d.skipped ? `, ${d.skipped} not searched (unreadable or out of time; ask again to continue)` : ''}.`,
+  grep: (d) => `${d.hits.length ? d.hits.map((h) => `${h.id} [${h.course}] ${h.title}: ${h.snippet}`).join('\n') : 'No matches.'}\nSearched ${d.searched} files${d.skipped ? `, ${d.skipped} not searched (changed, unreadable or out of time)` : ''}.${d.unverified ? ' ' + d.unverified + ' older items need verification. Use read on an item or ask before syncing.' : ''}`,
   due: (d) => (d.items.length ? d.items.map((i) => `${when2(i.dueAt)}  ${i.course}  ${i.title}`).join('\n') : `Nothing due in the next ${d.days} days.`),
   news: (d) => (d.items.length ? `${d.items.map((i) => `${day(i.date)} ${i.id} [${i.course}] ${i.title}`).join('\n')}${d.more ? `\n+${d.more} more` : ''}` : 'No announcements.'),
   get: (d) => `Downloaded ${d.downloaded}, already on disk ${(d.adopted || 0) + (d.alreadyHad || 0)}${d.failed ? `, failed ${d.failed}` : ''}${d.missing?.length ? `, not found ${d.missing.length} (${d.missing.join(', ')})` : ''}.${d.saved.length ? `\n${d.saved.join('\n')}` : ''}`,
@@ -267,9 +273,14 @@ async function command(name, positional, flags) {
     return OPERATIONS.grep.run({ course, query: words.join(' '), limit: flags.limit });
   }
   if (name === 'due') return OPERATIONS.due.run({ course: positional[0] || flags.course || '', days: flags.days, fresh: flags.fresh });
-  if (name === 'news') return OPERATIONS.news.run({ course: positional[0] || flags.course || '', since: flags.since, limit: flags.limit });
-  if (name === 'files') return OPERATIONS.files.run({ course: positional[0] || '', limit: flags.limit });
-  if (name === 'sync') return OPERATIONS.sync.run({ courses: positional, wait: flags.wait });
+  if (name === 'news') return OPERATIONS.news.run({ course: positional[0] || flags.course || '', since: flags.since, limit: flags.limit, fresh: flags.fresh });
+  if (name === 'files') return OPERATIONS.files.run({ course: positional[0] || flags.course || '', limit: flags.limit });
+  if (name === 'sync') {
+    if (flags.course !== undefined && positional.length) throw new CliError('Use --course or positional courses, not both.');
+    const courses = flags.course === undefined ? positional : [flags.course];
+    if (courses.some((course) => !course.trim())) throw new CliError('Course names cannot be blank.');
+    return OPERATIONS.sync.run({ courses, wait: flags.wait });
+  }
   if (name === 'auto') {
     if (!['on', 'off'].includes(positional[0])) throw new CliError('Use: avenue auto on|off');
     return OPERATIONS.auto.run({ on: positional[0] === 'on' });
@@ -293,7 +304,7 @@ async function cli(argv) {
   const [name, ...rest] = argv;
   if (!name || name === 'help' || name === '--help') { process.stdout.write(`${USAGE}\n`); return; }
   if (name === 'mcp') { await serveMcp(); return; }
-  if (!OPERATIONS[name]) throw new CliError(`Unknown command ${name}.\n${USAGE}`);
+  if (!Object.hasOwn(OPERATIONS, name)) throw new CliError(`Unknown command ${name}.\n${USAGE}`);
   const { flags, positional } = parse(rest);
   const data = await command(name, positional, flags);
   const text = flags.json ? JSON.stringify(data, null, 2) : (TEXT[name] ? TEXT[name](data) : name === 'sync' ? `Sync ${flags.wait ? 'finished' : 'started'}.` : JSON.stringify(data, null, 2));
@@ -302,7 +313,7 @@ async function cli(argv) {
 
 // ---- MCP server (JSON-RPC 2.0, one message per line) ----
 
-const PROTOCOL = '2025-06-18';
+const PROTOCOLS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
 
 function toolList() {
   return Object.entries(OPERATIONS).filter(([name]) => name !== 'open').map(([name, op]) => ({
@@ -310,34 +321,76 @@ function toolList() {
     description: op.about,
     inputSchema: {
       type: 'object',
-      properties: Object.fromEntries(Object.entries(op.params).map(([key, p]) => [key, { type: p.type, description: p.about, ...(p.type === 'array' ? { items: { type: 'string' } } : {}) }])),
+      additionalProperties: false,
+      properties: Object.fromEntries(Object.entries(op.params).map(([key, { about, required, ...schema }]) => [key, { ...schema, description: about }])),
       required: Object.entries(op.params).filter(([, p]) => p.required).map(([key]) => key),
     },
   }));
 }
 
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function validateValue(key, value, schema) {
+  if (schema.type === 'array') {
+    if (!Array.isArray(value) || value.length < schema.minItems || value.length > schema.maxItems) {
+      throw new CliError(key + ' must be a non-empty array' + (schema.maxItems ? ' of at most ' + schema.maxItems + ' items.' : '.'));
+    }
+    for (const item of value) validateValue(key, item, schema.items);
+  } else if (schema.type === 'integer') {
+    if (!Number.isSafeInteger(value) || value < schema.minimum || value > schema.maximum) {
+      throw new CliError(key + ' must be an integer from ' + schema.minimum + ' to ' + schema.maximum + '.');
+    }
+  } else if (typeof value !== schema.type || (schema.pattern && !new RegExp(schema.pattern).test(value))) {
+    throw new CliError('Invalid ' + key + '. Expected ' + schema.type + (schema.pattern ? ' matching ' + schema.pattern : '') + '.');
+  } else if (schema.format === 'date' && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value)) {
+    throw new CliError('Use a valid date like 2026-12-01 for ' + key + '.');
+  }
+}
+
+function validateArguments(op, args) {
+  for (const key of Object.keys(args)) {
+    if (!Object.hasOwn(op.params, key)) throw new CliError('Unknown argument: ' + key);
+    validateValue(key, args[key], op.params[key]);
+  }
+  for (const [key, param] of Object.entries(op.params)) {
+    if (param.required && !Object.hasOwn(args, key)) throw new CliError('Missing argument: ' + key);
+  }
+}
+
+function rpcError(rpcCode, message) {
+  return Object.assign(new Error(message), { rpcCode });
+}
+
 async function handleRpc(message) {
+  if (!isObject(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string' ||
+      ('id' in message && typeof message.id !== 'string' && !Number.isSafeInteger(message.id)) ||
+      'result' in message || 'error' in message) throw rpcError(-32600, 'Invalid request');
   const { id, method, params = {} } = message;
+  // Never run a tool sent as a notification, even if its arguments are valid.
+  if (id === undefined) return undefined;
+  if (!isObject(params)) throw rpcError(-32602, 'Expected an object for params');
   if (method === 'initialize') {
-    return { protocolVersion: typeof params.protocolVersion === 'string' ? params.protocolVersion : PROTOCOL, capabilities: { tools: {} }, serverInfo: { name: 'avenue-sync', version: '1.1' } };
+    if (typeof params.protocolVersion !== 'string') throw rpcError(-32602, 'Expected protocolVersion');
+    const protocolVersion = PROTOCOLS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOLS.at(-1);
+    return { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'avenue-sync', version: '1.0.0' } };
   }
   if (method === 'ping') return {};
   if (method === 'tools/list') return { tools: toolList() };
-  if (method === 'tools/call') {
-    const name = String(params.name || '').replace(/^avenue_/, '');
-    const op = OPERATIONS[name];
-    if (!op || name === 'open') return { isError: true, content: [{ type: 'text', text: `Unknown tool ${params.name}.` }] };
-    try {
-      const data = await op.run(params.arguments || {});
-      return { content: [{ type: 'text', text: TEXT[name] ? TEXT[name](data) : JSON.stringify(data) }] };
-    } catch (error) {
-      return { isError: true, content: [{ type: 'text', text: error.message }] };
-    }
+  if (method !== 'tools/call') throw rpcError(-32601, 'Method not found: ' + method);
+  const { name: tool, arguments: args = {} } = params;
+  if (typeof tool !== 'string' || !isObject(args) || Object.keys(params).some((key) => !['name', 'arguments', '_meta'].includes(key))) {
+    throw rpcError(-32602, 'Expected a tool name and optional arguments object');
   }
-  if (id === undefined) return undefined; // a notification
-  const error = new Error(`Method not found: ${method}`);
-  error.rpcCode = -32601;
-  throw error;
+  const name = tool.slice('avenue_'.length);
+  if (!tool.startsWith('avenue_') || !Object.hasOwn(OPERATIONS, name) || name === 'open') throw rpcError(-32602, 'Unknown tool: ' + tool);
+  try {
+    const op = OPERATIONS[name];
+    validateArguments(op, args);
+    const data = await op.run(args);
+    return { content: [{ type: 'text', text: TEXT[name] ? TEXT[name](data) : JSON.stringify(data) }] };
+  } catch (error) {
+    return { isError: true, content: [{ type: 'text', text: error.message }] };
+  }
 }
 
 async function serveMcp() {
@@ -355,7 +408,7 @@ async function serveMcp() {
       try { message = JSON.parse(line); } catch { write({ id: null, error: { code: -32700, message: 'Parse error' } }); continue; }
       handleRpc(message).then(
         (result) => { if (result !== undefined && message.id !== undefined) write({ id: message.id, result }); },
-        (error) => { if (message.id !== undefined) write({ id: message.id, error: { code: error.rpcCode || -32603, message: error.message } }); },
+        (error) => write({ id: error.rpcCode === -32600 ? null : message.id, error: { code: error.rpcCode || -32603, message: error.message } }),
       );
     }
   });

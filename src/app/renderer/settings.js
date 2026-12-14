@@ -1,215 +1,353 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const KIND_LABELS = {
-  file: 'Files', link: 'Links', html: 'Pages', 'assignment-attachment': 'Assignment files', 'assignment-submission': 'Your submissions',
-  'assignment-feedback': 'Feedback', announcement: 'Announcements', 'announcement-attachment': 'Announcement files', discussion: 'Discussions',
+const api = window.avenue;
+const paths = {
+  crest:'M3 18 11 4a1.2 1.2 0 0 1 2 0l8 14M7 20l4-7a1.2 1.2 0 0 1 2 0l4 7M8 20h8',
+  grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  plug:'M9 3v5m6-5v5M5 8h14M7 8v4a5 5 0 0 0 10 0V8m-5 9v4',
+  history:'M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v6l3 2',
+  sliders:'M3 6h3m4 0h11M3 12h11m4 0h3M3 18h3m4 0h11M6 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M14 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+  sun:'M7.5 12a4.5 4.5 0 1 0 9 0 4.5 4.5 0 1 0-9 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4',
+  monitor:'M4 4h16q2 0 2 2v10H2V6q0-2 2-2M12 16v4m-5 0h10',
+  moon:'M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z',
+  right:'m9 6 6 6-6 6',
+  folder:'M3 19V6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2M3 10h18',
+  campus:'M2 9l10-6 10 6H2m3 3v6m5-6v6m4-6v6m5-6v6M2 21h20',
+  sync:'M21 4v6h-6M3 20v-6h6M4 9A8.5 8.5 0 0 1 20.5 10m-17 4A8.5 8.5 0 0 0 20 15',
+  search:'M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0m12 5 6 6',
+  terminal:'M4 5h16q2 0 2 2v12H2V7q0-2 2-2m2 4 3 3-3 3m6 0h5',
+  code:'m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+  math:'M5 8h3l3 12 4-16h6M3 14h3m11-3 4 5m0-5-4 5',
+  book:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+  flask:'M8 3h8M10 3v7L4 20q0 1 2 1h12q2 0 2-1l-6-10V3M8 14h8',
+  bolt:'M13 2 4 14h7l-1 8 10-13h-8z',
+  pencil:'M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4',
 };
-const ASSISTANTS = [
-  { key: 'claude', name: 'Claude Code', command: 'claudeCode' },
-  { key: 'codex', name: 'ChatGPT Codex', command: 'codex' },
-  { key: 'claudeDesktop', name: 'Claude Desktop', command: 'claudeDesktop' },
-];
-const CONNECTION_TEXT = { connected: 'Connected', stale: 'Needs reconnecting', off: 'Not connected' };
-const SAVE_DELAY_MS = 400;
-const TOAST_MS = 3200;
-const POLL_MS = 5000;
-const SIGN_IN_TEXT = {
-  'signed-in': ['ok', 'Signed in'], 'signing-in': ['warn', 'Signing in…'], 'waiting-mfa': ['warn', 'Approve on your phone'],
-  blocked: ['bad', 'Needs you'], 'signed-out': ['bad', 'Signed out'], unknown: ['warn', 'Checking…'],
-};
-
-let state = { settings: null, courses: [], kinds: [], commandLine: null, connections: {} };
-let saveTimer = null;
-let toastTimer = null;
-
-function toast(text, isError = false) {
-  const el = $('message');
-  el.textContent = text;
-  el.className = `toast show${isError ? ' error' : ''}`;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.className = 'toast'; }, TOAST_MS);
+function icon(name, host = document.createElement('span')) {
+  host.dataset.icon = name;
+  host.setAttribute('aria-hidden', 'true');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  path.setAttribute('d', paths[name]);
+  svg.append(path);
+  host.append(svg);
+  return host;
 }
-
-async function attempt(work, done) {
-  try { const value = await work(); if (done) toast(done); return value; } catch (error) { toast(error.message, true); return undefined; }
-}
-
-const element = (tag, props = {}, ...children) => {
+document.querySelectorAll('[data-icon]').forEach((el) => icon(el.dataset.icon, el));
+const el = (tag, props, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
   node.append(...children);
   return node;
 };
-
-function showSignIn(status) {
-  const [tone, label] = SIGN_IN_TEXT[status.state] || SIGN_IN_TEXT.unknown;
-  $('signinState').dataset.tone = tone;
-  $('signinText').textContent = status.mfaNumber ? `Enter ${status.mfaNumber} in Authenticator` : label;
-  $('signinState').title = status.detail || '';
+const tile = (name) => icon(name, el('span', { className:'tile' }));
+const kinds = {
+  file:'Files', link:'Links', html:'Pages', 'assignment-attachment':'Assignment files',
+  'assignment-submission':'Your submissions', 'assignment-feedback':'Feedback',
+  announcement:'Announcements', 'announcement-attachment':'Announcement files', discussion:'Discussions',
+};
+const clients = [
+  ['codex','Codex','codex','code'], ['claude','Claude Code','claudeCode','terminal'],
+  ['claudeDesktop','Claude Desktop','claudeDesktop','monitor'],
+];
+const labels = { overview:'Overview', connections:'AI connections', activity:'Activity', settings:'Sync settings', account:'Account' };
+const states = { 'signed-in':'Signed in', 'signed-out':'Signed out', disabled:'Signed out', blocked:'Needs attention',
+  'waiting-mfa':'Approve sign-in', 'signing-in':'Signing in…', unknown:'Checking…' };
+const prefersDark = matchMedia('(prefers-color-scheme: dark)');
+function theme(choice) {
+  document.documentElement.classList.toggle('dark', choice === 'night' || (choice === 'system' && prefersDark.matches));
+  document.querySelectorAll('[data-theme]').forEach((btn) => btn.setAttribute('aria-pressed', btn.dataset.theme === choice));
 }
+const applyTheme = () => theme(localStorage.theme || 'system');
+document.querySelectorAll('[data-theme]').forEach((btn) => btn.onclick = () => { localStorage.theme = btn.dataset.theme; applyTheme(); });
+prefersDark.addEventListener('change', applyTheme);
+applyTheme();
 
-function showSyncNote({ running, health }) {
-  const note = $('syncNote');
-  note.className = `hint${health.error && !running ? ' error' : ''}`;
-  note.textContent = running ? 'Syncing…' : health.error || health.text;
+let model;
+let page;
+let timer;
+let revision = 0;
+let pending = 0;
+let connecting = false;
+let previousCourses;
+let previousClients;
+
+function toast(text) {
+  clearTimeout(timer);
+  $('message').textContent = text;
+  $('message').hidden = false;
+  timer = setTimeout(() => { $('message').hidden = true; }, 4800);
 }
-
-function readForm() {
-  const kinds = Object.fromEntries([...document.querySelectorAll('#kinds input')].map((box) => [box.dataset.kind, box.checked]));
-  return {
-    ...state.settings,
-    macId: $('macId').value.trim(), layout: $('layout').value, kinds,
-    interval: Number($('interval').value), autoSync: $('autoSync').checked,
-  };
-}
-
-async function commit(message = 'Saved') {
-  clearTimeout(saveTimer);
-  const saved = await attempt(() => window.avenue.save(readForm()), message);
-  if (saved) { state.settings = saved; render(); }
-}
-
-const queueSave = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => commit(), SAVE_DELAY_MS); };
-
-function courseRow(course) {
-  const box = element('input', { type: 'checkbox', checked: course.enabled, id: `course-${course.id}`, className: 'switch' });
-  box.setAttribute('role', 'switch');
-  box.addEventListener('change', () => setCourse(course.id, { enabled: box.checked }));
-  const size = course.bytes ? ` · ${(course.bytes / 1048576).toFixed(1)} MB` : '';
-  const li = element('li', { className: 'row course' },
-    element('label', { className: 'name', htmlFor: box.id }, `${course.code}  ${course.name}`.trim()),
-    element('div', { className: 'meta' }, `${course.files} ${course.files === 1 ? 'file' : 'files'}${size}`),
-    box);
-  li.dataset.off = String(!course.enabled);
-  return li;
-}
-
-async function setCourse(id, patch) {
-  const current = state.settings.courses[id] || { enabled: true, destination: '' };
-  state.settings = { ...state.settings, courses: { ...state.settings.courses, [id]: { ...current, ...patch } } };
-  await commit();
-}
-
-function renderKinds() {
-  const kinds = $('kinds');
-  if (!kinds.children.length) {
-    for (const kind of state.kinds) {
-      const box = element('input', { type: 'checkbox' });
-      box.dataset.kind = kind;
-      box.addEventListener('change', queueSave);
-      kinds.append(element('label', {}, box, KIND_LABELS[kind] || kind));
-    }
+async function run(work, button) {
+  if (button) { button.disabled = true; button.setAttribute('aria-busy','true'); }
+  try { return await work(); }
+  catch (err) { toast(err.message); }
+  finally {
+    if (button) { button.disabled = false; button.removeAttribute('aria-busy'); }
   }
-  for (const box of kinds.querySelectorAll('input')) box.checked = state.settings.kinds[box.dataset.kind] === true;
+}
+function navigate(name) {
+  page = name;
+  for (const section of document.querySelectorAll('main section')) section.hidden = section.id !== name;
+  for (const btn of document.querySelectorAll('[data-page]')) {
+    if (btn.dataset.page === name) btn.setAttribute('aria-current','page');
+    else btn.removeAttribute('aria-current');
+  }
+  $('title').textContent = labels[name];
+  $('scene').hidden = !['overview','account'].includes(name);
+  $('openRoot').hidden = name === 'account';
+  document.querySelector('main').scrollTop = 0;
+  if (model) renderStatus();
+  if (model) $('title').focus();
+}
+document.querySelectorAll('[data-page]').forEach((btn) => {
+  btn.title = labels[btn.dataset.page];
+  btn.setAttribute('aria-label', btn.title);
+  btn.onclick = () => navigate(btn.dataset.page);
+});
+
+function renderStatus() {
+  const { status, settings, health, running, progress, hasPassword } = model;
+  const signed = status.state === 'signed-in';
+  const account = page === 'account';
+  const signIn = !settings.macId || !hasPassword || ['blocked','signed-out','waiting-mfa','disabled'].includes(status.state);
+  const label = settings.macId ? states[status.state] || 'Checking…' : 'Signed out';
+  $('identity').textContent = settings.macId || 'Account';
+  $('avatar').textContent = settings.macId.slice(0,2).toUpperCase() || 'AS';
+  $('signinState').textContent = label;
+  $('signinState').classList.toggle('online', signed);
+  $('detail').textContent = status.mfaNumber ? 'Enter ' + status.mfaNumber + ' in Microsoft Authenticator.' : status.detail || '';
+  $('attention').hidden = account || !(signIn || health.error);
+  $('attention').textContent = signIn ? ($('detail').textContent || 'Open your account to sign in to Avenue.') : health.error;
+  $('attention').onclick = () => navigate(signIn ? 'account' : 'activity');
+  $('showWindow').disabled = !settings.macId;
+  $('signOut').hidden = !settings.macId;
+  $('macId').readOnly = Boolean(settings.macId);
+  if (settings.macId) $('macId').value = settings.macId;
+  $('password').required = !hasPassword;
+  $('password').placeholder = hasPassword ? 'Saved securely on this computer' : 'Your McMaster password';
+  if (!$('savePassword').disabled) $('savePassword').textContent = signed && hasPassword ? 'Update password' : 'Sign in';
+  let headline = 'Ready to sync';
+  let summary = 'Choose your courses below';
+  if (health.at) {
+    headline = 'Sync complete';
+    summary = 'Last synced ' + new Date(health.at).toLocaleString('en-CA', { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' });
+  }
+  if (health.error) { headline = 'Sync interrupted'; summary = 'Check activity for details'; }
+  if (running) {
+    headline = 'Syncing…';
+    summary = progress?.total ? progress.done + ' of ' + progress.total + ' items processed' : 'Checking for new files';
+  }
+  if (signIn || account) {
+    headline = signed ? 'Signed in' : settings.macId ? label : 'Welcome';
+    summary = signed ? settings.macId + '@mcmaster.ca' : 'Sign in to Avenue to Learn';
+  }
+  $('headline').textContent = headline;
+  $('summary').textContent = summary;
+  $('syncNow').hidden = account;
+  $('syncNow').disabled = running && !signIn;
+  $('syncNow').dataset.account = String(signIn);
+  $('syncNow').setAttribute('aria-busy', running && !signIn);
+  $('action').textContent = signIn ? 'Open account' : running ? 'Syncing' : 'Sync now';
+  $('progress').hidden = !running || account || signIn || !progress?.total;
+  if (progress?.total) { $('progress').max = progress.total; $('progress').value = progress.done; }
+  else $('progress').removeAttribute('value');
+}
+
+const size = (n) => n >= 1073741824 ? (n/1073741824).toFixed(1)+' GB' : n >= 1048576 ? (n/1048576).toFixed(1)+' MB' : Math.ceil(n/1024)+' KB';
+function courseRow(course) {
+  const { id, code, name, files, bytes, failed } = course;
+  const symbol = /^math|^stats/i.test(code) ? 'math' : /^chem|^biol/i.test(code) ? 'flask' :
+    /^comp|^soft/i.test(code) ? 'code' : /^phys|^elec/i.test(code) ? 'bolt' : /^eng/i.test(code) ? 'pencil' : 'book';
+  const box = el('input', { type:'checkbox', id:'course-'+id, checked:model.settings.courses[id]?.enabled ?? course.enabled });
+  box.setAttribute('role','switch');
+  box.onchange = () => save({ courses:{ ...model.settings.courses, [id]:{ ...model.settings.courses[id], enabled:box.checked } } });
+  const info = el('span', { className:'grow' }, el('b',{},code),el('small',{ title:name },name));
+  const count = el('span', { className:failed ? 'warn' : '', title:failed ? failed+' failed' : '' }, String(files)+(failed ? ' !' : ''));
+  count.setAttribute('aria-label',files+' files, '+failed+' failed');
+  return el('li',{ className:'course' },el('label',{ htmlFor:box.id },tile(symbol),info),count,el('span',{},size(bytes)),box);
+}
+function courses() {
+  const query = $('search').value.trim().toLowerCase();
+  const rows = model.courses.filter((c) => [c.code,c.name,c.term].join(' ').toLowerCase().includes(query));
+  const key = JSON.stringify([model.courses,model.settings.courses,query]);
+  if (previousCourses === key) return;
+  previousCourses = key;
+  const focus = $('courses').contains(document.activeElement) ? document.activeElement.id : '';
+  $('courses').replaceChildren(...rows.map(courseRow));
+  if (focus) $(focus)?.focus({ preventScroll:true });
+  $('count').textContent = rows.length;
+  $('legacy').hidden = !model.courses.some((course) => course.unverified && course.enabled);
+  $('coursesEmpty').hidden = rows.length > 0;
+  $('coursesEmpty').textContent = query ? 'No courses match this search.' : 'Refresh to load your active courses from Avenue.';
+  $('totals').textContent = rows.reduce((n,c) => n+c.files,0)+' files · '+size(rows.reduce((n,c) => n+c.bytes,0));
+}
+function activity(events) {
+  model.activity = events;
+  const visible = events.filter((event) => !$('errors').checked || event.kind === 'error').reverse();
+  $('events').replaceChildren(...visible.map(({time,message,kind}) => el('li',{ className:'row'+(kind === 'error' ? ' warn' : '') },
+    el('time',{},new Date(time).toLocaleTimeString()),message)));
+  if (!visible.length) $('events').append(el('li',{ className:'empty' },$('errors').checked ? 'No errors this session.' : 'Sync activity will appear here.'));
+}
+const copy = (text) => run(async () => { await navigator.clipboard.writeText(text); toast('Copied'); });
+function assistants() {
+  const { connections, commandLine:cli } = model;
+  $('cliWarning').hidden = !cli.unstable;
+  $('installCli').textContent = cli.installed ? 'Reinstall' : 'Install';
+  $('cliHint').textContent = cli.installed ? cli.path : 'Install the command for terminal access.';
+  $('config').textContent = JSON.stringify(JSON.parse(cli.mcp.claudeDesktop), null, 2);
+  const key = JSON.stringify(connections);
+  if (previousClients === key || connecting) return;
+  previousClients = key;
+  $('assistants').replaceChildren(...clients.map(([id,name,command,symbol]) => {
+    const status = connections[id];
+    const btn = el('button',{},status === 'off' ? 'Connect' : 'Reconnect');
+    btn.setAttribute('aria-label',btn.textContent+' '+name);
+    const subtitle = { off:'Not connected', connected:'Configured', stale:'Needs reconnecting' }[status];
+    const li = el('li',{ className:'assistant' },el('div',{ className:'row' },tile(symbol),
+      el('div',{ className:'grow' },el('b',{},name),el('small',{},subtitle)),btn));
+    li.dataset.state = status;
+    btn.onclick = () => run(async () => {
+      if (connecting) return;
+      connecting = true;
+      li.querySelector('.manual')?.remove();
+      let outcome;
+      try { outcome = await api.connect(id); }
+      finally { connecting = false; }
+      model.connections = outcome.connections;
+      if (outcome.result.done) { assistants(); toast(outcome.result.message); return; }
+      const button = el('button',{},'Copy');
+      button.onclick = () => copy(cli.mcp[command]);
+      li.append(el('div',{ className:'manual' },el('p',{ className:'warn' },outcome.result.reason),
+        el('p',{},id === 'claudeDesktop' ? 'Merge this into claude_desktop_config.json.' : 'Run this command in a terminal.'),
+        el('pre',{},cli.mcp[command]),button));
+    },btn);
+    return li;
+  }));
 }
 
 function render() {
-  const { settings } = state;
-  $('macId').value = settings.macId;
-  $('layout').value = settings.layout;
-  $('interval').value = settings.interval;
+  const { settings } = model;
   $('autoSync').checked = settings.autoSync;
   $('intervalRow').hidden = !settings.autoSync;
-  $('root').value = settings.root;
-  $('root').title = settings.root;
-  renderKinds();
-  $('courses').replaceChildren(...state.courses.map((course) => courseRow({ ...course, ...(settings.courses[course.id] ? { enabled: settings.courses[course.id].enabled } : {}) })));
-  $('coursesEmpty').hidden = state.courses.length > 0;
-  $('courses').hidden = state.courses.length === 0;
+  if (document.activeElement !== $('interval')) $('interval').value = settings.interval;
+  $('layout').value = settings.layout;
+  $('root').textContent = settings.root;
+  $('schedule').textContent = settings.autoSync ? 'Auto-sync every '+settings.interval+' min' : 'Auto-sync off';
+  if (!$('kinds').children.length) for (const kind of model.kinds) {
+    const box = el('input',{ type:'checkbox', id:'kind-'+kind });
+    box.onchange = () => save({ kinds:{ ...model.settings.kinds,[kind]:box.checked } });
+    $('kinds').append(el('label',{ className:'inline' },box,kinds[kind]));
+  }
+  for (const kind of model.kinds) $('kind-'+kind).checked = settings.kinds[kind];
+  renderStatus();
+  courses();
+  assistants();
+  activity(model.activity);
 }
-
-// ---- Connect your AI ----
-
-function assistantRow(assistant) {
-  const status = state.connections[assistant.key] || 'off';
-  const button = element('button', { className: status === 'connected' ? '' : 'primary', id: `connect-${assistant.key}` }, status === 'connected' ? 'Reconnect' : status === 'stale' ? 'Reconnect' : 'Connect');
-  button.setAttribute('aria-label', `${button.textContent} ${assistant.name}`);
-  button.addEventListener('click', () => connect(assistant, button));
-  const row = element('div', { className: 'row' },
-    element('div', { className: 'text' }, element('span', { className: 'label' }, assistant.name), element('span', { className: 'state-text' }, CONNECTION_TEXT[status])),
-    element('div', { className: 'control' }, button));
-  const li = element('li', { className: 'assistant' }, row);
-  li.dataset.state = status;
-  li.id = `assistant-${assistant.key}`;
-  return li;
-}
-
-function renderAssistants() {
-  $('assistants').replaceChildren(...ASSISTANTS.map(assistantRow));
-  $('cliWarning').hidden = !state.commandLine.unstable;
-  $('installCli').textContent = state.commandLine.installed ? 'Reinstall' : 'Install';
-  $('cliHint').textContent = state.commandLine.installed ? `Installed at ${state.commandLine.path}` : 'Adds avenue for any assistant that runs commands.';
-}
-
-// When a connection cannot be made automatically, the exact text to run is shown under that assistant.
-function showManual(assistant, reason) {
-  const li = $(`assistant-${assistant.key}`);
-  li.querySelector('.manual')?.remove();
-  const command = element('code', {}, state.commandLine.mcp[assistant.command]);
-  const copy = element('button', {}, 'Copy');
-  copy.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(state.commandLine.mcp[assistant.command]); toast('Copied'); } catch { toast('Could not copy. Select the text instead.', true); }
-  });
-  const where = assistant.key === 'claudeDesktop' ? 'Add this to claude_desktop_config.json' : 'Run this once in a terminal';
-  li.append(element('div', { className: 'manual' }, element('span', { className: 'hint error' }, reason), element('span', { className: 'hint' }, `${where}:`), command, element('div', { className: 'actions' }, copy)));
-}
-
-async function connect(assistant, button) {
-  const before = button.textContent;
-  button.disabled = true;
-  button.textContent = 'Connecting…';
-  const outcome = await attempt(() => window.avenue.connect(assistant.key));
-  button.disabled = false;
-  button.textContent = before;
-  if (!outcome) return;
-  state.connections = outcome.connections;
-  renderAssistants();
-  if (outcome.result.done) toast(outcome.result.message);
-  else showManual(assistant, outcome.result.reason);
-}
-
-async function refreshStatus() {
-  const initial = await attempt(() => window.avenue.initial());
-  if (!initial) return;
-  showSignIn(initial.status);
-  showSyncNote(initial);
-  state.courses = initial.courses;
-  // A running sync changes course counts; leave a field the person is typing in alone.
-  if (!document.activeElement || !document.activeElement.closest('.group')) render();
-}
-
-async function init() {
-  const initial = await attempt(() => window.avenue.initial());
-  if (!initial) return;
-  state = { settings: initial.settings, courses: initial.courses, kinds: initial.kinds, commandLine: initial.commandLine, connections: initial.connections };
+async function refresh() {
+  const at = ++revision;
+  const next = await api.initial();
+  if (at !== revision || pending) return;
+  const first = !model;
+  model = next;
+  if (first) navigate(model.settings.macId && model.hasPassword ? 'overview' : 'account');
   render();
-  renderAssistants();
-  showSignIn(initial.status);
-  showSyncNote(initial);
-  if (initial.hasPassword) $('password').placeholder = 'Saved. Type a new one to replace it.';
-  setInterval(refreshStatus, POLL_MS);
 }
-
-for (const id of ['macId', 'interval']) $(id).addEventListener('input', queueSave);
-for (const id of ['layout', 'autoSync']) $(id).addEventListener('change', () => commit(id === 'autoSync' ? (readForm().autoSync ? 'Automatic sync is on' : 'Automatic sync is off') : 'Saved'));
-$('savePassword').addEventListener('click', async () => {
-  const password = $('password').value;
-  if (!password) { toast('Type your password first.', true); return; }
-  if (await attempt(() => window.avenue.savePassword(password), 'Password saved')) { $('password').value = ''; $('password').placeholder = 'Saved. Type a new one to replace it.'; await attempt(() => window.avenue.signIn()); refreshStatus(); }
+// Submit only changed fields, so a concurrent MCP auto-sync preference survives a UI edit.
+async function save(patch) {
+  const at = ++revision;
+  pending++;
+  model.settings = { ...model.settings, ...patch };
+  try {
+    const settings = await api.save(patch);
+    if (at === revision) { model.settings = settings; render(); }
+    return true;
+  } catch (error) {
+    toast(error.message);
+    previousCourses = null;
+    return false;
+  } finally {
+    pending--;
+    if (!pending) await run(refresh);
+  }
+}
+$('search').oninput = courses;
+$('errors').onchange = () => activity(model.activity);
+$('schedule').onclick = () => navigate('settings');
+$('autoSync').onchange = () => save({ autoSync:$('autoSync').checked });
+$('layout').onchange = () => save({ layout:$('layout').value });
+$('interval').onchange = () => {
+  if ($('interval').reportValidity()) save({ interval:$('interval').valueAsNumber });
+  else $('interval').value = model.settings.interval;
+};
+$('openRoot').onclick = () => run(() => api.openFolder());
+$('pickRoot').onclick = () => run(async () => {
+  const root = await api.pick(model.settings.root);
+  if (root) await save({ root });
 });
-$('showWindow').addEventListener('click', () => attempt(() => window.avenue.showSignInWindow()));
-$('pickRoot').addEventListener('click', async () => {
-  const picked = await attempt(() => window.avenue.pick(state.settings.root));
-  if (picked) { state.settings = { ...state.settings, root: picked }; await commit('Folder changed'); }
+$('syncNow').onclick = () => run(async () => {
+  if ($('syncNow').dataset.account === 'true') return navigate('account');
+  if (pending) return toast('Wait for settings to finish saving.');
+  $('syncNow').disabled = true;
+  try { await api.syncNow(); } finally { $('syncNow').disabled = false; }
+  await refresh();
 });
-$('openRoot').addEventListener('click', () => attempt(() => window.avenue.openFolder()));
-$('syncNow').addEventListener('click', async () => { await commit(''); await attempt(() => window.avenue.syncNow(), 'Sync started'); refreshStatus(); });
-$('refreshCourses').addEventListener('click', async () => {
-  const courses = await attempt(() => window.avenue.refreshCourses(), 'Courses updated');
-  if (courses) { state.courses = courses; render(); }
+$('refreshCourses').onclick = () => run(async () => {
+  model.courses = await api.refreshCourses();
+  previousCourses = null;
+  courses();
+},$('refreshCourses'));
+$('installCli').onclick = () => run(async () => {
+  const result = await api.installCli();
+  toast(result.hint);
+  await refresh();
+},$('installCli'));
+$('copyConfig').onclick = () => copy($('config').textContent);
+$('showWindow').onclick = () => run(() => api.showSignInWindow());
+$('login').onsubmit = (event) => {
+  event.preventDefault();
+  run(async () => {
+    if (!model.settings.macId && !await save({ macId:$('macId').value })) return;
+    const password = $('password').value;
+    if (password) {
+      await api.savePassword(password);
+      $('password').value = '';
+    } else if (model.status.state === 'signed-in') return toast('Enter your new password first.');
+    const ok = await api.signIn();
+    await refresh();
+    if (ok) {
+      navigate('overview');
+      if (!model.courses.length) $('refreshCourses').click();
+    }
+  },$('savePassword')).finally(() => renderStatus());
+};
+$('signOut').onclick = () => {
+  $('confirm').returnValue = '';
+  $('confirm').showModal();
+};
+$('confirm').onclose = () => {
+  if ($('confirm').returnValue !== 'forget') return;
+  run(async () => {
+    await api.signOut();
+    $('login').reset();
+    $('macId').value = '';
+    $('search').value = '';
+    await refresh();
+    navigate('account');
+  },$('signOut'));
+};
+api.onLog((events) => { if (model) activity(events); });
+api.onProgress((value) => {
+  if (!model) return;
+  model.progress = value;
+  model.running = Boolean(value);
+  renderStatus();
+  if (!value) run(refresh);
 });
-$('installCli').addEventListener('click', async () => {
-  const result = await attempt(() => window.avenue.installCli());
-  if (result) { state.commandLine = { ...state.commandLine, ...result }; renderAssistants(); toast(result.hint); }
+window.ready = run(async () => {
+  await refresh();
+  setInterval(() => { if (!document.hidden && !pending) run(refresh); }, 5000);
+  return true;
 });
-init();

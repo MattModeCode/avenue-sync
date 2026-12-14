@@ -47,7 +47,7 @@ function shimText(appExecutable, cliFile) {
 function mcpCommands(appExecutable, cliFile) {
   const run = `${quote(appExecutable)} ${quote(cliFile)} mcp`;
   return {
-    claudeCode: `claude mcp add --scope user --env ELECTRON_RUN_AS_NODE=1 avenue -- ${run}`,
+    claudeCode: `claude mcp add --scope user avenue --env ELECTRON_RUN_AS_NODE=1 -- ${run}`,
     codex: `codex mcp add avenue --env ELECTRON_RUN_AS_NODE=1 -- ${run}`,
     claudeDesktop: JSON.stringify({ mcpServers: { avenue: { command: appExecutable, args: [cliFile, 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } } } }),
   };
@@ -68,9 +68,14 @@ function addToWindowsPath(directory) {
   });
 }
 
+function isOurShim(file) {
+  try { return fs.statSync(file).isFile() && fs.statSync(file).size < 16384 && fs.readFileSync(file, 'utf8').includes(SHIM_MARKER); }
+  catch { return false; }
+}
+
 function commandLineStatus({ userData, appExecutable } = {}) {
   const file = shimPath();
-  const status = { installed: fs.existsSync(file), path: file, onPath: onPath(shimDirectory()), unstable: false, mcp: null };
+  const status = { installed: isOurShim(file), path: file, onPath: onPath(shimDirectory()), unstable: false, mcp: null };
   if (userData && appExecutable) {
     status.unstable = isTemporaryLocation(appExecutable);
     status.mcp = mcpCommands(appExecutable, path.join(userData, CLI_COPY));

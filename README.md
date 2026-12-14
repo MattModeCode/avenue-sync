@@ -1,70 +1,95 @@
-<p align="center"><img src="assets/icon.png" width="96" alt=""></p>
-<h1 align="center">Avenue Sync</h1>
-<p align="center">Let Claude or ChatGPT fetch your McMaster course files from Avenue, so you never have to.</p>
+<div align="center">
+  <img src="assets/icon.png" alt="" width="84" height="84">
+  <h1>Avenue Sync</h1>
+  <p>Keep McMaster course files on your computer. Ask your assistant to find a reading, check a deadline or open a syllabus.</p>
+  <p><a href="https://github.com/MattModeCode/avenue-sync/releases/latest"><b>Download for Mac or Windows</b></a> &nbsp; · &nbsp; <a href="#connect-an-assistant">Connect an assistant</a> &nbsp; · &nbsp; <a href="#build-from-source">Build from source</a></p>
+</div>
 
-<p align="center">
-  <a href="../../releases/latest"><b>Download for Mac or Windows</b></a>
-</p>
+![Avenue Sync checking five courses, downloading new items and switching to the night theme](docs/sync.gif)
 
-<p align="center"><img src="docs/window.png" width="420" alt="The Avenue Sync window"></p>
+*The desktop app with sample courses and simulated sync progress. The screenshots show this branch. The v1.0.0 installers use the earlier interface.*
 
-Avenue Sync is a small app that stays signed in to McMaster's Avenue to Learn (D2L Brightspace) for you. It gives AI assistants a plain command, `avenue`, to **find** a file in any of your courses and **download** just that one. Or switch on automatic sync and it keeps a full copy of every course on your computer.
+## Get started
 
-## Download
+1. **Sign in once.** Open Avenue Sync, enter your MacID and password, then approve the Microsoft sign-in if prompted. Use **Open sign-in window** if you need to enter a code.
+2. **Choose your courses.** On **Overview**, refresh the list and switch off any courses you want to leave out of regular syncs. Choose **Sync now** for a local copy, or fetch individual files through an assistant.
+3. **Choose what stays current.** In **Sync settings**, pick a folder and content types. Automatic sync starts a download immediately when enabled. It’s off by default.
 
-| | |
-|---|---|
-| **Mac, Apple silicon** | `Avenue-Sync-…-mac-arm64.dmg` |
-| **Mac, Intel** | `Avenue-Sync-…-mac-x64.dmg` |
-| **Windows** | `Avenue-Sync-…-win-x64.exe` |
+The app lives in the menu bar on macOS and the system tray on Windows. Reopen it from **Settings** there. **Open folder** takes you to your downloads, initially `Documents/Avenue`.
 
-Get them from the [latest release](../../releases/latest). The apps are not signed with a paid developer certificate, so your computer will ask you to confirm the first time:
+<details>
+<summary>Which installer should I use?</summary>
 
-- **Mac:** open the app, then go to System Settings > Privacy & Security and press **Open Anyway**.
-- **Windows:** on the blue SmartScreen screen, press **More info**, then **Run anyway**.
+Choose the `mac-arm64.dmg` for Apple silicon, `mac-x64.dmg` for Intel Macs or `win-x64.exe` for 64-bit Windows from [Releases](https://github.com/MattModeCode/avenue-sync/releases). Move the Mac app to Applications before connecting an assistant.
 
-## Set up
+The builds lack a paid developer signature. On first launch, macOS may ask for approval in System Settings → Privacy & Security. Windows SmartScreen may show a warning. Only proceed if you trust the download.
 
-1. Open Avenue Sync and enter your MacID and password. Sign-in is automatic from then on. If Microsoft asks for a code, the app tells you.
-2. Under **Connect your AI**, press **Connect** next to your assistant: Claude Code, ChatGPT Codex or Claude Desktop. The app registers itself; if it cannot (the assistant is not installed), it shows the exact text to copy instead. Nothing else needs installing, not even Node.
-3. Optional: press **Install** under Terminal command to also get `avenue` in your terminal.
+</details>
 
-Now ask it: *"What does the DEMO 1A03 syllabus say about the midterm?"*
+<table>
+  <tr>
+    <td width="50%"><img src="docs/overview.png" alt="Light overview showing file counts, sizes and per-course switches"><br><b>Overview</b> · Search courses and choose what to sync.</td>
+    <td width="50%"><img src="docs/night-view.png" alt="Dark overview with the moonlit campus"><br><b>Appearance</b> · Use daylight, night or your system theme.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/assistants.png" alt="Connection settings for Codex, Claude Code and Claude Desktop"><br><b>AI connections</b> · Register a local MCP server.</td>
+    <td><img src="docs/settings.png" alt="Automatic sync schedule, destination and selected content types"><br><b>Sync settings</b> · Mirror modules or sort files by type.</td>
+  </tr>
+</table>
 
-## The command
+## Connect an assistant
 
-```bash
-avenue find syllabus                        # search every course, no download
-avenue find "DEMO 1A03" midterm             # or just one course
-avenue read 100/file/10                     # the text of that item, in pieces
-avenue grep midterm                         # search inside downloaded files
-avenue due                                  # deadlines in the next 14 days
-avenue news                                 # recent announcements
-avenue get 100/file/10                      # download exactly that item
-avenue sync --wait                          # everything new
-avenue auto on                              # keep everything up to date
+Open **AI connections** and choose **Connect** beside Codex, Claude Code or Claude Desktop. Restart the client or start a new session, then try this request.
+
+> Check Avenue Sync’s status. Find the calculus syllabus and tell me how much the midterm is worth. Read only that file.
+
+**Configured** means the app found the expected registration. A successful `avenue_status` call confirms the connection. If setup fails, use the command or configuration shown under the client. **Other MCP clients** has a copyable stdio configuration. Merge its `avenue` entry into your existing servers.
+
+| Task | MCP tools |
+| --- | --- |
+| Check sign-in, courses and recent activity | `avenue_status`, `avenue_courses`, `avenue_log` |
+| Search titles, read an item or search local text | `avenue_find`, `avenue_read`, `avenue_grep` |
+| Check deadlines and announcements | `avenue_due`, `avenue_news` |
+| Download selected items or list saved files | `avenue_get`, `avenue_files` |
+| Start a sync or change the background schedule | `avenue_sync`, `avenue_auto` |
+
+Course switches control default searches and syncs. Asking for a specific course or item can still retrieve it. A connected assistant can access course material, download files and turn on automatic sync. Only connect clients you trust.
+
+### Terminal
+
+Choose **Install** under **AI connections** to add the optional `avenue` command. Open a new terminal and run `avenue help`. Use an ID returned by `find` in place of the sample below.
+
+```sh
+avenue status
+avenue find "MATH 1ZA3" syllabus
+avenue read 100/file/10
+avenue get 100/file/10
+avenue grep midterm
+avenue due --days 7
+avenue news --fresh
+avenue sync --course "MATH 1ZA3" --wait
 ```
 
-Search results are cached for 15 minutes (`--fresh` skips that). Add `--json` for machine-readable output. Exit codes: 0 done, 1 error, 2 the app could not be started. If the app is not running, the command starts it in the background first.
+Title searches use a 15-minute cache. Add `--fresh` for a new lookup or `--json` for structured output. Long reads give you an offset for the next page. Run `avenue mcp` to serve tools over standard input and output. The installed app supplies the runtime.
 
-## Your data
+## Files and privacy
 
-- Your password is encrypted with your computer's keychain and is only ever typed into Microsoft's sign-in page. As with most desktop apps, other programs running as you could in principle ask the app to decrypt it.
-- There are no servers. The app only talks to McMaster's Avenue and Microsoft sign-in.
-- The command works through a local port that needs a secret token only your user account can read.
-- Files go to `Documents/Avenue` unless you choose another folder.
-- The app starts at login and lives in the menu bar or system tray, so your assistant can always reach it. Quit it from there.
+- The desktop app holds your McMaster session and saves the password using operating-system encryption. The command connects over loopback with a per-launch token. Other programs running under your OS account may access local data.
+- Course files, the course index and extracted text stay on your computer. Material returned to a connected assistant may be sent to its provider. Keep private paths, course content and logs out of public issues.
+- Sync preserves existing files. It reuses matching contents and saves different versions under numbered names. Missing items can download again. After upgrading from v1.0.0, **Sync now** fetches older items once to verify them before local text search. Reading a single item verifies just that item.
+- **Account → Sign out and forget account** clears the saved sign-in, index, text cache and sync preferences. Downloaded files and assistant registrations remain.
 
 ## Build from source
 
-```bash
-git clone https://github.com/MattModeCode/avenue-sync && cd avenue-sync
+Use Node.js 22.12 or newer and npm. Run these commands inside the checkout you want to test.
+
+```sh
 npm ci
-npm start          # run
-npm test           # tests
-npm run dist       # installer for this computer's OS
+npm test
+npm run test:electron
+npm start
 ```
 
-The Mac and Windows apps are built by the release workflow. Windows has been checked by CI and a smoke test only. Avenue Sync works with McMaster's Avenue only. It is not affiliated with McMaster University.
+Run `npm run dist` to build installers for the host platform. The [release workflow](.github/workflows/release.yml) checks the packaged app, MCP bridge and document extraction before uploading installers. See the [audit notes](docs/audit.md) for test coverage and remaining limits.
 
-MIT licence.
+[MIT licence](LICENSE) · Independent project for McMaster Avenue to Learn (D2L Brightspace). Unaffiliated with McMaster University.

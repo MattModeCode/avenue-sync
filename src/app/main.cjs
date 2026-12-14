@@ -7,6 +7,9 @@ const { app, BrowserWindow, ipcMain, Menu, Notification, Tray, shell, nativeImag
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { pathToFileURL } = require('node:url');
+const { PARTITION } = require('../sites.cjs');
+const settingsPage = path.join(__dirname, 'renderer', 'settings.html');
 const { SettingsStore } = require('../storage.cjs');
 const { createNetFetch } = require('../net-fetch.cjs');
 const { createSessionManager, retryOnExpiry, signInProblem } = require('../session/session-manager.cjs');
@@ -43,7 +46,7 @@ const smokeTest = process.argv.includes('--smoke-test');
 // A login launch is also silent: the app waits in the tray until the person opens it.
 const startedHidden = process.argv.includes('--hidden') || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin);
 app.setName('Avenue Sync');
-if (smokeTest) app.setPath('userData', path.join(os.tmpdir(), `avenue-sync-smoke-${process.pid}`));
+if (smokeTest) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'avenue-sync-smoke-')));
 if (!smokeTest && !app.requestSingleInstanceLock()) app.exit(0);
 app.on('second-instance', (_event, argv) => { if (!argv.includes('--hidden')) showSettings(); });
 // No 'activate' handler: macOS activates the app for a clicked notification or an `open -g`, and that must not raise the window. The tray menu opens it.
@@ -59,6 +62,9 @@ let health = { at: null, text: 'Not synced yet', error: '' };
 let catalog;
 let texts;
 let running = 0;
+let progress = null;
+let resetting = false;
+let requests = 0;
 let fullPasses = 0; // passes over every enabled course, which can hold the lock for hours
 const avenueLock = createLock();
 const hidden = createHiddenBrowser({ BrowserWindow, session, log });
@@ -90,6 +96,7 @@ function loadSettings() {
 
 function saveSettings(next) {
   const valid = settingsModel.validate(next, { documents: app.getPath('documents') });
+  if (settings.macId && settings.macId !== valid.macId) throw new Error('Sign out before switching accounts.');
   const wasAuto = settings.autoSync;
   writeJson(userFile(SETTINGS_FILE), valid);
   settings = valid;
@@ -152,7 +159,7 @@ async function createSessions() {
     getCredentials: async () => ({ email: settings.macId ? `${settings.macId}@mcmaster.ca` : '', password: await store.loadPassword('mcmaster').catch(() => '') }),
     notify: (title, body) => { if (Notification.isSupported()) new Notification({ title, body }).show(); },
     // Signing in is needed whenever a download or search is asked for, not only while automatic sync is on.
-    isEnabled: () => true,
+    isEnabled: () => !resetting && Boolean(settings.macId),
     isBusy: () => running > 0,
     rejected: await store.loadSignInBlocks(),
     saveRejected: (blocked) => store.saveSignInBlocks(blocked),
@@ -166,6 +173,7 @@ async function createSessions() {
 }
 
 async function requireSession() {
+  if (!settings.macId) throw new Error('Open Avenue Sync to sign in first.');
   if (await sessions.ensure('avenue', { automatic: true })) return;
   throw signInProblem('avenue', sessions.status('avenue'));
 }
@@ -177,12 +185,12 @@ function notifyNew(count) {
 }
 
 // One pass over Avenue. `only` limits it to chosen items; `pick` decides which courses and where their files go.
-async function runPass({ only = null, pick = (course) => settingsModel.courseSetting(settings, course.orgUnitId) } = {}) {
+async function runPass({ only = null, verifyLegacy = true, pick = (course) => settingsModel.courseSetting(settings, course.orgUnitId) } = {}) {
   if (!only) fullPasses += 1;
-  try { return await passOver({ only, pick }); } finally { if (!only) fullPasses -= 1; }
+  try { return await passOver({ only, pick, verifyLegacy }); } finally { if (!only) fullPasses -= 1; }
 }
 
-async function passOver({ only, pick }) {
+async function passOver({ only, pick, verifyLegacy }) {
   await requireSession();
   const root = rootFolder();
   const result = await avenue.runAvenueSync({
@@ -191,9 +199,13 @@ async function passOver({ only, pick }) {
     fetchFn: (url) => sessions.fetch('avenue', url),
     overrides: settingsModel.avenueOverrides(settings),
     pick: (course) => pick(course),
-    only,
+    only, verifyLegacy,
     index: await buildIndex(root),
     onCourses: rememberCourses,
+    setProgress: (value) => {
+      progress = value;
+      win?.webContents.send('avenue:progress', value);
+    },
     catalog,
     log,
   });
@@ -211,20 +223,25 @@ async function tracked(task) {
       log('Avenue: the session ended during the sync, so it is signing in again.');
       await requireSession();
     }));
-    health = { at: Date.now(), text: avenue.summarize(result), error: '' };
+    const text = avenue.summarize(result);
+    health = result.failed ? { ...health, error: text } : { at: Date.now(), text, error: '' };
     return result;
   } catch (error) {
     health = { ...health, error: error.message };
     throw error;
   } finally {
     running = Math.max(0, running - 1);
+    if (!running) {
+      progress = null;
+      win?.webContents.send('avenue:progress', null);
+    }
     refreshTray();
   }
 }
 
 function createScheduling() {
   scheduler = createScheduler({
-    jobs: [{ id: 'avenue', run: () => tracked(() => runPass()), timeoutMinutes: SYNC_TIMEOUT_MINUTES, enabled: () => settings.autoSync, intervalMinutes: () => settings.interval }],
+    jobs: [{ id: 'avenue', run: () => tracked(() => runPass({ verifyLegacy: false })), timeoutMinutes: SYNC_TIMEOUT_MINUTES, enabled: () => settings.autoSync && !resetting, intervalMinutes: () => settings.interval }],
     onError: (_id, error) => log(`Avenue sync stopped: ${error.message}`, 'error'),
   });
   powerMonitor.on('resume', () => { if (!smokeTest) void sessions.keepAlive(); void scheduler.wake(); });
@@ -232,8 +249,7 @@ function createScheduling() {
 
 // ---- Local API (for the avenue command and its MCP server) ----
 
-const exists = (file) => fs.promises.access(file).then(() => true, () => false);
-const usable = async (entry) => entry?.status === 'ok' && entry.savedAs && await exists(entry.savedAs);
+const usable = async (entry) => entry?.status === 'ok' && entry.sha256 && await avenue.safeFile(rootFolder(), entry.savedAs, entry.sha256);
 const downloadPick = (course) => ({ enabled: true, destination: settingsModel.courseSetting(settings, course.orgUnitId).destination });
 
 function apiHandlers() {
@@ -304,20 +320,25 @@ function apiHandlers() {
         const hits = [];
         let searched = 0;
         let skipped = 0;
+        let unverified = 0;
         for (const [id, entry] of Object.entries(readManifest()?.entries || {})) {
           if (hits.length >= limit) break;
           if (entry.status !== 'ok' || !entry.savedAs || !extractor.canRead(entry.savedAs) || (only && entry.courseId !== only.orgUnitId)) continue;
           if (seen.has(entry.savedAs)) continue; // an adopted twin points at the same file
+          if (!entry.sha256) { unverified++; continue; }
           seen.add(entry.savedAs);
           if (Date.now() > deadline) { skipped += 1; continue; }
           let text;
-          try { text = (await texts.textOf(entry.savedAs)).text; } catch { skipped += 1; continue; }
+          try {
+            if (!(await usable(entry))) { skipped += 1; continue; }
+            text = (await texts.textOf(entry.savedAs)).text;
+          } catch { skipped += 1; continue; }
           searched += 1;
           for (const hit of extractor.findLines(text, matches, words, GREP_SNIPPETS_PER_FILE)) {
             if (hits.length < limit) hits.push({ id, course: codeOf.get(entry.courseId) || entry.courseId, title: entry.title, at: hit.at, snippet: hit.snippet });
           }
         }
-        return { searched, skipped, hits };
+        return { searched, skipped, unverified, hits };
       } catch (error) { return refused(error); }
     },
     due: async ({ course, days, fresh }) => {
@@ -362,7 +383,12 @@ function apiHandlers() {
 
 async function startApi() {
   const token = createToken(app.getPath('userData'));
-  const api = createApi({ token, handlers: apiHandlers() });
+  const handlers = Object.fromEntries(Object.entries(apiHandlers()).map(([name, fn]) => [name, async (...args) => {
+    if (resetting) throw new ApiError('Signing out. Try again later.', 409);
+    requests++;
+    try { return await fn(...args); } finally { requests--; }
+  }]));
+  const api = createApi({ token, handlers });
   const port = await api.listen();
   fs.writeFileSync(userFile('api-port'), String(port), { mode: 0o600 });
   app.on('before-quit', () => { void api.close(); fs.rmSync(userFile('api-port'), { force: true }); });
@@ -384,13 +410,19 @@ function statusLine() {
   return `Avenue: ${health.text.slice(0, STATUS_TEXT_LIMIT)}${time}`;
 }
 
+function manualSync() {
+  if (resetting || running || scheduler.isRunning('avenue')) throw new Error('A sync is already in progress.');
+  void tracked(() => runPass()).catch((error) => log('Avenue sync stopped: ' + error.message, 'error'));
+  return true;
+}
+
 function refreshTray() {
   if (!tray) return;
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: statusLine(), enabled: false },
     { type: 'separator' },
-    { label: 'Sync now', click: () => { void scheduler.runNow('avenue'); } },
-    { label: 'Automatic sync', type: 'checkbox', checked: settings.autoSync, click: (item) => { try { saveSettings({ ...settings, autoSync: item.checked }); } catch (error) { log(error.message, 'error'); } } },
+    { label: 'Sync now', enabled: !resetting && !running, click: () => { if (!resetting && !running) manualSync(); } },
+    { label: 'Automatic sync', type: 'checkbox', checked: settings.autoSync, enabled: !resetting, click: (item) => { if (resetting) return; try { saveSettings({ ...settings, autoSync: item.checked }); } catch (error) { log(error.message, 'error'); } } },
     { label: 'Open folder', click: () => shell.openPath(rootFolder()) },
     { label: 'Settings…', click: showSettings },
     { type: 'separator' },
@@ -412,7 +444,7 @@ function createTray() {
 function showSettings() {
   if (win && !win.isDestroyed()) { win.show(); win.focus(); return; }
   win = new BrowserWindow({
-    width: 620, height: 800, minWidth: 440, title: 'Avenue Sync', show: true,
+    width: 1080, height: 784, minWidth: 500, minHeight: 520, backgroundColor: '#f9f8f5', title: 'Avenue Sync', show: !smokeTest,
     icon: path.join(__dirname, '..', '..', 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -420,13 +452,52 @@ function showSettings() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.on('closed', () => { win = null; });
-  void win.loadFile(path.join(__dirname, 'renderer', 'settings.html'));
+  void win.loadFile(settingsPage);
 }
 
 // Every handler answers { ok, value } or { ok: false, error }, so a refusal reaches the page as a message.
-const handle = (channel, fn) => ipcMain.handle(channel, async (_event, value) => {
-  try { return { ok: true, value: await fn(value) }; } catch (error) { return { ok: false, error: error.message }; }
+const handle = (channel, fn) => ipcMain.handle(channel, async (event, value) => {
+  if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame ||
+      event.senderFrame.url !== pathToFileURL(settingsPage).href) return { ok: false, error: 'Unknown window.' };
+  if (resetting) return { ok: false, error: 'Signing out…' };
+  requests++;
+  try { return { ok: true, value: await fn(value) }; }
+  catch (error) { return { ok: false, error: error.message }; }
+  finally { requests--; }
 });
+
+// A new MacID must not inherit the previous account's session or searchable material.
+// Wait for other readers and writers. Never remove the user's downloaded files.
+async function signOut() {
+  if (requests > 1 || running || scheduler.isRunning('avenue') ||
+      ['signing-in', 'waiting-mfa'].includes(sessions.status('avenue').state)) {
+    throw new Error('Wait for active requests to finish before signing out.');
+  }
+  resetting = true;
+  refreshTray();
+  try {
+    await sessions.stop();
+    const partition = hidden.partitionSession(PARTITION);
+    await partition.clearStorageData();
+    await partition.clearCache();
+    await store.forgetPassword('mcmaster');
+    await Promise.all([store.saveSignInBlocks({}), store.saveSignInPending({}), store.saveSignInBackoff({})]);
+    for (const file of [COURSES_FILE, MANIFEST_FILE, CATALOG_FILE, TEXT_CACHE_DIR]) {
+      await fs.promises.rm(userFile(file), { recursive: true, force: true });
+    }
+    catalog = createCatalog(userFile(CATALOG_FILE));
+    texts = extractor.createTextStore(userFile(TEXT_CACHE_DIR));
+    activity = [];
+    health = { at: null, text: 'Not synced yet', error: '' };
+    settings = settingsModel.defaults({ documents: app.getPath('documents') });
+    saveSettings(settings);
+  } finally {
+    await createSessions();
+    resetting = false;
+    refreshTray();
+    sessions.start();
+  }
+}
 
 // The assistants' config files can be large, and the window asks every few seconds, so the answer is kept briefly.
 let connectionsCache = { at: 0, value: null };
@@ -441,11 +512,12 @@ const connectionPaths = () => ({ appExecutable: process.execPath, cliFile: syncC
 function registerIpc() {
   handle('avenue:initial', async () => ({
     settings, activity, courses: courseView(), hasPassword: await store.hasPassword('mcmaster'), kinds: settingsModel.KINDS,
-    status: sessions.status('avenue'), running: running > 0, health, version: app.getVersion(),
+    status: sessions.status('avenue'), running: running > 0, health, progress, version: app.getVersion(),
     commandLine: commandLineStatus({ userData: app.getPath('userData'), appExecutable: process.execPath }), platform: process.platform,
     connections: await currentConnections(),
   }));
-  handle('avenue:save', (next) => saveSettings(next));
+  handle('avenue:sign-out', signOut);
+  handle('avenue:save', (patch) => saveSettings({ ...settings, ...patch }));
   handle('avenue:password', async (password) => {
     await store.savePassword('mcmaster', password);
     await sessions.unblock('mcmaster');
@@ -454,14 +526,18 @@ function registerIpc() {
   handle('avenue:sign-in', async () => sessions.signInNow('avenue'));
   // The sign-in page itself, for typing a one-time code or approving by hand.
   handle('avenue:show-window', () => { sessions.showSignInWindow('avenue'); return true; });
-  handle('avenue:sync-now', () => { void scheduler.runNow('avenue'); return true; });
+  handle('avenue:sync-now', manualSync);
   handle('avenue:refresh-courses', async () => { await liveCourses(); return courseView(); });
   handle('avenue:pick', async ({ start }) => {
     const picked = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], defaultPath: start || rootFolder() });
     return picked.canceled ? null : picked.filePaths[0];
   });
   handle('avenue:relative', ({ root, folder }) => settingsModel.confineDestination(folder, root));
-  handle('avenue:open-folder', () => shell.openPath(rootFolder()));
+  handle('avenue:open-folder', async () => {
+    await fs.promises.mkdir(rootFolder(), { recursive: true });
+    const error = await shell.openPath(rootFolder());
+    if (error) throw new Error(error);
+  });
   handle('avenue:connect', async (assistant) => {
     if (isTemporaryLocation(process.execPath)) throw new Error('Move Avenue Sync to your Applications folder and open it from there first.');
     const paths = connectionPaths();
@@ -480,14 +556,43 @@ app.whenReady().then(async () => {
     app.exit(1);
     return;
   }
+  const previous = Date.parse(readManifest()?.lastSyncedAt);
+  if (Number.isFinite(previous)) health = { at: previous, text: 'Last sync', error: '' };
   await createSessions();
   registerIpc();
   createScheduling();
   createTray();
   await startApi();
-  syncCliCopy(app.getPath('userData'));
-  app.setLoginItemSettings({ openAtLogin: app.isPackaged && !smokeTest, args: ['--hidden'] });
-  if (smokeTest) { log('Smoke test passed.'); setTimeout(() => app.exit(0), 500); return; }
+  const cliFile = syncCliCopy(app.getPath('userData'));
+  if (app.isPackaged && !smokeTest) app.setLoginItemSettings({ openAtLogin: true, args: ['--hidden'] });
+  if (smokeTest) {
+    const timeout = setTimeout(() => app.exit(1), 30000);
+    showSettings();
+    win.webContents.once('did-finish-load', async () => {
+      try {
+        if (!await win.webContents.executeJavaScript('window.ready')) throw new Error('Settings failed to load.');
+        // Exercise the copied stdio server through the same executable registered with assistants.
+        const check = require('node:child_process').execFile(process.execPath, [cliFile, 'mcp'], {
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', AVENUE_SYNC_DATA: app.getPath('userData'), AVENUE_SYNC_NO_LAUNCH: '1' },
+          windowsHide: true, timeout: 15000,
+        }, (error, stdout) => {
+          clearTimeout(timeout);
+          const lines = stdout.trim().split('\n');
+          const ok = !error && lines.length === 3 && stdout.includes('protocolVersion') &&
+            stdout.includes('avenue_read') && stdout.includes('Automatic sync: off') && !stdout.includes('"isError":true');
+          if (!ok) console.error('MCP smoke test failed.', error?.message || 'Unexpected response.');
+          app.exit(ok ? 0 : 1);
+        });
+        const rpc = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
+        check.stdin.end(rpc(1, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } })
+          + rpc(undefined, 'notifications/initialized') + rpc(2, 'tools/list') + rpc(3, 'tools/call', { name: 'avenue_status' }));
+      } catch (error) {
+        console.error(error.message);
+        app.exit(1);
+      }
+    });
+    return;
+  }
   sessions.start();
   void scheduler.start();
   if (!startedHidden && (!settings.macId || !(await store.hasPassword('mcmaster')))) showSettings();

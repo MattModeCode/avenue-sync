@@ -44,7 +44,7 @@ test('Claude Code is registered for the user (not one folder), with a single add
   const tool = fakeTool(dir, 'claude');
   const result = await ai.connect('claude', { appExecutable: APP, cliFile: CLI, directories: [dir] });
   assert.equal(result.done, true);
-  assert.deepEqual(tool.lines(), [`mcp add --scope user --env ELECTRON_RUN_AS_NODE=1 avenue -- ${APP} ${CLI} mcp`]);
+  assert.deepEqual(tool.lines(), [`mcp add --scope user avenue --env ELECTRON_RUN_AS_NODE=1 -- ${APP} ${CLI} mcp`]);
 });
 
 test('an existing entry is replaced only after the first add is refused', posix, async () => {
@@ -65,10 +65,11 @@ test('a missing program and a refusal both come back with a reason, never a thro
   const none = await ai.connect('claude', { appExecutable: APP, cliFile: CLI, directories: [temp()] });
   assert.deepEqual([none.done, /not found/.test(none.reason)], [false, true]);
   const dir = temp();
-  fakeTool(dir, 'claude', { refuseAdd: true });
+  const tool = fakeTool(dir, 'claude', { refuseAdd: true });
   const refused = await ai.connect('claude', { appExecutable: APP, cliFile: CLI, directories: [dir] });
   assert.equal(refused.done, false);
   assert.match(refused.reason, /already broken/);
+  assert.deepEqual(tool.lines(), [`mcp add --scope user avenue --env ELECTRON_RUN_AS_NODE=1 -- ${APP} ${CLI} mcp`]);
 });
 
 test('Claude Desktop: adds the server, keeps every other server and setting, and backs up once', async () => {
@@ -110,11 +111,11 @@ test('Claude Desktop: no file yet is fine; broken JSON, a wrong shape or no app 
 test('connections reads each assistant\'s own config: connected, stale (app moved) or off', async () => {
   const home = temp();
   const desktopFile = path.join(home, 'desktop.json');
-  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { avenue: { command: APP, args: [CLI, 'mcp'] } } }));
-  fs.writeFileSync(desktopFile, JSON.stringify({ mcpServers: { avenue: { command: '/old/Avenue Sync', args: [CLI, 'mcp'] } } }));
+  fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { avenue: { command: APP, args: [CLI, 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } } } }));
+  fs.writeFileSync(desktopFile, JSON.stringify({ mcpServers: { avenue: { command: '/old/Avenue Sync', args: [CLI, 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } } } }));
   assert.deepEqual(await ai.connections({ appExecutable: APP, cliFile: CLI, home, desktopFile }), { claude: 'connected', claudeDesktop: 'stale', codex: 'off' });
   fs.mkdirSync(path.join(home, '.codex'));
-  fs.writeFileSync(path.join(home, '.codex', 'config.toml'), `[mcp_servers.other]\ncommand = "x"\n\n[mcp_servers.avenue]\ncommand = "${APP}"\nargs = [${JSON.stringify(CLI)}, "mcp"]\n`);
+  fs.writeFileSync(path.join(home, '.codex', 'config.toml'), `[mcp_servers.other]\ncommand = "x"\n\n[mcp_servers.avenue]\ncommand = "${APP}"\nargs = [${JSON.stringify(CLI)}, "mcp"]\n[mcp_servers.avenue.env]\nELECTRON_RUN_AS_NODE = "1"\n`);
   assert.equal((await ai.connections({ appExecutable: APP, cliFile: CLI, home, desktopFile })).codex, 'connected');
 });
 
@@ -138,6 +139,35 @@ test('Claude Desktop: the file keeps its permissions and a symlinked file stays 
 test('Codex counts as connected only when both the app and the command file match', async () => {
   const home = temp();
   fs.mkdirSync(path.join(home, '.codex'));
-  fs.writeFileSync(path.join(home, '.codex', 'config.toml'), `[mcp_servers.avenue]\ncommand = "/old/Avenue Sync"\nargs = [${JSON.stringify(CLI)}, "mcp"]\n`);
+  fs.writeFileSync(path.join(home, '.codex', 'config.toml'), `[mcp_servers.avenue]\ncommand = "/old/Avenue Sync"\nargs = [${JSON.stringify(CLI)}, "mcp"]\n[mcp_servers.avenue.env]\nELECTRON_RUN_AS_NODE = "1"\n`);
   assert.equal((await ai.connections({ appExecutable: APP, cliFile: CLI, home, desktopFile: null })).codex, 'stale');
+});
+
+test('all assistants require the mcp argument and explicit Node mode on the Avenue server', async () => {
+  const home = temp();
+  const desktopFile = path.join(home, 'desktop.json');
+  fs.mkdirSync(path.join(home, '.codex'));
+  for (const [args, mode, expected] of [
+    [[CLI, 'mcp'], '1', 'connected'],
+    [[CLI], '1', 'stale'],
+    [[CLI, 'mcp'], undefined, 'stale'],
+    [[CLI, 'mcp'], '0', 'stale'],
+  ]) {
+    const avenue = { command: APP, args };
+    if (mode) avenue.env = { ELECTRON_RUN_AS_NODE: mode };
+    const json = JSON.stringify({ mcpServers: { avenue } });
+    fs.writeFileSync(path.join(home, '.claude.json'), json);
+    fs.writeFileSync(desktopFile, json);
+    const toml = [
+      '[mcp_servers.avenue]',
+      `command = "${APP}"`,
+      `args = ${JSON.stringify(args)}`,
+      ...(mode ? ['[mcp_servers.avenue.env]', `ELECTRON_RUN_AS_NODE = "${mode}"`] : []),
+      '[mcp_servers.other.env]',
+      'ELECTRON_RUN_AS_NODE = "1"',
+    ].join('\n');
+    fs.writeFileSync(path.join(home, '.codex', 'config.toml'), toml);
+    assert.deepEqual(await ai.connections({ appExecutable: APP, cliFile: CLI, home, desktopFile }),
+      { claude: expected, claudeDesktop: expected, codex: expected }, json);
+  }
 });

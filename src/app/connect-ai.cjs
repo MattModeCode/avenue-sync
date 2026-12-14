@@ -47,7 +47,7 @@ const serverEntry = (appExecutable, cliFile) => ({ command: appExecutable, args:
 const COMMANDS = {
   claude: {
     label: 'Claude Code',
-    add: (appExecutable, cliFile) => ['mcp', 'add', '--scope', 'user', '--env', 'ELECTRON_RUN_AS_NODE=1', SERVER, '--', appExecutable, cliFile, 'mcp'],
+    add: (appExecutable, cliFile) => ['mcp', 'add', '--scope', 'user', SERVER, '--env', 'ELECTRON_RUN_AS_NODE=1', '--', appExecutable, cliFile, 'mcp'],
     remove: ['mcp', 'remove', '--scope', 'user', SERVER],
   },
   codex: {
@@ -64,7 +64,8 @@ async function connectCommandLineTool(tool, { appExecutable, cliFile, directorie
   try { await run(binary, add(appExecutable, cliFile)); } catch (first) {
     // An existing entry (often one pointing at a moved copy of the app) makes `add` fail; replace it, but only then,
     // so a failure for any other reason leaves a working registration alone.
-    await run(binary, remove).catch(() => {});
+    if (!/already exists/i.test(first.message)) return { done: false, reason: first.message };
+    try { await run(binary, remove); } catch (error) { return { done: false, reason: error.message }; }
     try { await run(binary, add(appExecutable, cliFile)); } catch (error) { return { done: false, reason: `${label} refused it: ${error.message || first.message}` }; }
   }
   return { done: true, message: `${label} is connected. New ${label} sessions can use Avenue.` };
@@ -108,16 +109,29 @@ async function connect(assistant, options) {
 // Whether each assistant already lists this app's server, read from its own config file (no program is run).
 async function connections({ appExecutable, cliFile, home = os.homedir(), desktopFile = desktopConfigFile(home) }) {
   const read = async (file) => { try { return await fsp.readFile(file, 'utf8'); } catch { return null; } };
-  const matches = (entry) => isRecord(entry) && entry.command === appExecutable && Array.isArray(entry.args) && entry.args[0] === cliFile;
+  const matches = (entry) => isRecord(entry) && entry.command === appExecutable && Array.isArray(entry.args) && entry.args[0] === cliFile
+    && entry.args[1] === 'mcp' && entry.env?.ELECTRON_RUN_AS_NODE === '1' && entry.enabled !== false;
   const json = async (file) => { try { return JSON.parse(await read(file)); } catch { return null; } };
   const claudeCode = (await json(path.join(home, '.claude.json')))?.mcpServers?.[SERVER];
   const desktop = desktopFile ? (await json(desktopFile))?.mcpServers?.[SERVER] : null;
   const codexText = (await read(path.join(home, '.codex', 'config.toml'))) || '';
-  const codexSection = codexText.split(/^\[/m).find((part) => part.startsWith(`mcp_servers.${SERVER}]`)) || '';
+  const sections = codexText.split(/^\s*\[/m);
+  const codexSection = sections.find((part) => part.startsWith('mcp_servers.avenue]')) || '';
+  const env = sections.find((part) => part.startsWith('mcp_servers.avenue.env]')) || '';
+  // Match the configuration written by codex mcp add. Unrecognised TOML stays unverified.
+  const command = codexSection.match(/^\s*command\s*=\s*(.+)$/m)?.[1].trim();
+  const args = codexSection.match(/^\s*args\s*=\s*(\[[\s\S]*?\])\s*$/m)?.[1];
+  let codex = false;
+  try {
+    const nodeMode = /^\s*ELECTRON_RUN_AS_NODE\s*=\s*["']1["']\s*$/m.test(env)
+      || /^\s*env\s*=\s*\{[^\n]*\bELECTRON_RUN_AS_NODE\s*=\s*["']1["']/m.test(codexSection);
+    codex = nodeMode && !/^\s*enabled\s*=\s*false/m.test(codexSection)
+      && matches({ command: JSON.parse(command), args: JSON.parse(args), env: { ELECTRON_RUN_AS_NODE: '1' } });
+  } catch { /* Not the generated command and arguments. */ }
   return {
     claude: claudeCode ? (matches(claudeCode) ? 'connected' : 'stale') : 'off',
     claudeDesktop: desktop ? (matches(desktop) ? 'connected' : 'stale') : 'off',
-    codex: codexSection ? (codexSection.includes(JSON.stringify(cliFile)) && codexSection.includes(JSON.stringify(appExecutable)) ? 'connected' : 'stale') : 'off',
+    codex: codexSection ? (codex ? 'connected' : 'stale') : 'off',
   };
 }
 
