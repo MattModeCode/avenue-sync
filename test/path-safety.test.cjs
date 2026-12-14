@@ -78,3 +78,30 @@ test('shortening never splits a surrogate pair or leaves a trailing dot', () => 
   assert.ok(!/\.~/.test(shortenName(`${'a'.repeat(11)}.${'b'.repeat(30)}`, 18)));
 });
 
+test('sync rejects linked roots, linked folders and unsafe ledger paths', async (t) => {
+  const { safeFile, resolveTarget } = require('../src/sync/avenue/sync.cjs');
+  const { buildIndex } = require('../src/app/dedupe.cjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'avenue-path-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const root = path.join(dir, 'root');
+  const outside = path.join(dir, 'other');
+  await fs.mkdir(root);
+  await fs.mkdir(outside);
+  const file = path.join(outside, 'notes.pdf');
+  await fs.writeFile(file, 'notes');
+  const link = path.join(root, 'course');
+  await fs.symlink(outside, link, 'junction');
+  await assert.rejects(resolveTarget(root, 'course/week/notes.pdf'), /linked/);
+  await assert.rejects(resolveTarget(link, 'notes.pdf'), /linked/);
+  await assert.rejects(resolveTarget(root, 'course\\..\\notes.pdf'), /outside/);
+  assert.deepEqual(await fs.readdir(outside), ['notes.pdf']);
+  assert.equal(await safeFile(root, file), false);
+  assert.equal(await safeFile(root, path.join(link, 'notes.pdf')), false);
+  assert.equal(await safeFile(outside, file), true);
+  assert.equal((await buildIndex(link)).size(), 0);
+  if (process.platform !== 'win32') {
+    const alias = path.join(root, 'alias.pdf');
+    await fs.symlink(file, alias);
+    assert.equal(await safeFile(root, alias), false);
+  }
+});

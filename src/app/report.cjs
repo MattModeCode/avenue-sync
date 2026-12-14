@@ -9,7 +9,7 @@ function buildCourses(settings, courses, manifest) {
   const totals = new Map();
   for (const entry of entriesOf(manifest)) {
     const row = totals.get(entry.courseId) || { files: 0, failed: 0, bytes: 0 };
-    if (entry.status === 'ok') { row.files += 1; row.bytes += entry.bytes || 0; } else row.failed += 1;
+    if (entry.status === 'ok') { if (!entry.sha256) row.unverified = true; row.files += 1; row.bytes += entry.bytes || 0; } else row.failed += 1;
     totals.set(entry.courseId, row);
   }
   return courses.map((course) => {
@@ -17,7 +17,7 @@ function buildCourses(settings, courses, manifest) {
     const row = totals.get(course.orgUnitId) || { files: 0, failed: 0, bytes: 0 };
     return {
       id: course.orgUnitId, code: course.code, name: course.name, term: course.termName || '', enabled,
-      folder: destination || course.code, files: row.files, failed: row.failed, bytes: row.bytes,
+      folder: destination || course.code, files: row.files, unverified: Boolean(row.unverified), failed: row.failed, bytes: row.bytes,
       lastSyncedAt: manifest?.courses?.[course.orgUnitId]?.lastSyncedAt || null,
     };
   });

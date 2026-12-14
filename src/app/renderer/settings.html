@@ -1,99 +1,102 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-CA">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'">
 <title>Avenue Sync</title>
 <link rel="stylesheet" href="settings.css">
 </head>
 <body>
+<aside>
+  <div class="brand"><span data-icon="crest"></span>Avenue Sync</div>
+  <nav aria-label="Workspace">
+    <button data-page="overview" aria-current="page"><span data-icon="grid"></span>Overview</button>
+    <button data-page="connections"><span data-icon="plug"></span>AI connections</button>
+    <button data-page="activity"><span data-icon="history"></span>Activity</button>
+    <button data-page="settings"><span data-icon="sliders"></span>Sync settings</button>
+  </nav>
+  <div class="bottom">
+    <div class="themes" role="group" aria-label="Appearance">
+      <button data-theme="day" title="Light theme" aria-label="Light theme"><span data-icon="sun"></span></button>
+      <button data-theme="system" title="System theme" aria-label="System theme"><span data-icon="monitor"></span></button>
+      <button data-theme="night" title="Dark theme" aria-label="Dark theme"><span data-icon="moon"></span></button>
+    </div>
+    <button data-page="account" id="profile"><span id="avatar" aria-hidden="true"></span><span><b id="identity">Account</b><small id="signinState" role="status">Checking…</small></span><span data-icon="right"></span></button>
+  </div>
+</aside>
 <main>
-  <header class="top">
-    <div>
-      <h1>Avenue Sync</h1>
-      <p class="lede">Your McMaster course files, on your computer and ready for your AI.</p>
+  <header><h1 id="title" tabindex="-1">Overview</h1><button id="openRoot"><span data-icon="folder"></span>Open folder</button></header>
+  <button id="attention" hidden></button>
+  <div id="scene">
+    <div class="leaves" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="copy">
+      <div class="eyebrow"><span data-icon="campus"></span>McMaster University</div>
+      <div role="status"><h2 id="headline"></h2><p id="summary"></p></div>
+      <button id="syncNow"><span data-icon="sync"></span><span id="action">Sync now</span></button>
+      <progress id="progress" aria-label="Download progress" hidden></progress>
     </div>
-    <p class="state" id="signinState" role="status"><span class="dot" aria-hidden="true"></span><span id="signinText">Checking…</span></p>
-  </header>
-
-  <section aria-labelledby="h-account">
-    <h2 id="h-account">Account</h2>
-    <div class="group">
-      <div class="row">
-        <label for="macId" class="label">MacID</label>
-        <div class="control"><input id="macId" type="text" autocomplete="off" spellcheck="false" placeholder="smithj"><span class="suffix">@mcmaster.ca</span></div>
-      </div>
-      <div class="row">
-        <label for="password" class="label">Password</label>
-        <div class="control"><input id="password" type="password" autocomplete="off" placeholder="Stored encrypted on this computer"><button id="savePassword">Save</button></div>
-      </div>
+  </div>
+  <section id="overview">
+    <p class="warn" id="legacy" hidden>Earlier downloads need verification before text search. Sync now fetches those items once to compare their contents.</p>
+    <div class="bar">
+      <h2>My courses <span id="count"></span></h2>
+      <div class="tools"><label class="search"><span data-icon="search"></span><input type="search" id="search" placeholder="Search courses" aria-label="Search courses"></label>
+      <button id="refreshCourses" title="Refresh courses from Avenue" aria-label="Refresh courses from Avenue"><span data-icon="sync"></span></button></div>
     </div>
-    <p class="note">Signing in is automatic. If Microsoft asks for a code, <button class="link" id="showWindow">open the sign-in window</button> and type it there.</p>
+    <div class="panel">
+      <div class="course columns" aria-hidden="true"><span>Course</span><span>Files</span><span>Size</span><span>Sync</span></div>
+      <ul id="courses" aria-label="My courses"></ul>
+      <p class="empty" id="coursesEmpty"></p>
+    </div>
+    <div class="foot"><span id="totals"></span><button id="schedule" class="link"></button></div>
   </section>
-
-  <section aria-labelledby="h-ai">
-    <h2 id="h-ai">Connect your AI</h2>
-    <p class="note">Connect once. After that your assistant finds, reads and downloads your course files by itself, with nothing to open.</p>
-    <ul class="group" id="assistants"></ul>
-    <div class="group">
-      <div class="row">
-        <div class="text"><span class="label">Terminal command</span><span class="hint" id="cliHint">Adds <code>avenue</code> for any assistant that runs commands.</span></div>
-        <div class="control"><button id="installCli">Install</button></div>
-      </div>
-    </div>
-    <p class="note warn" id="cliWarning" hidden>Avenue Sync is running from a disk image. Move it to your Applications folder and reopen it so connections keep working.</p>
-  </section>
-
-  <section aria-labelledby="h-sync">
-    <h2 id="h-sync">Sync</h2>
-    <div class="group">
-      <div class="row">
-        <div class="text">
-          <label for="autoSync" class="label">Keep everything up to date</label>
-          <span class="hint">Downloads every enabled course in the background.</span>
-        </div>
-        <div class="control"><input type="checkbox" id="autoSync" class="switch" role="switch"></div>
-      </div>
-      <div class="row" id="intervalRow" hidden>
-        <label for="interval" class="label">Check every</label>
-        <div class="control"><input id="interval" type="number" min="15" max="10080" inputmode="numeric"><span class="suffix">minutes</span></div>
-      </div>
-      <div class="row">
-        <div class="text"><label for="root" class="label">Download folder</label></div>
-        <div class="control"><input id="root" type="text" readonly><button id="pickRoot">Choose…</button><button id="openRoot">Open</button></div>
-      </div>
-      <div class="row">
-        <div class="text"><span class="label">Sync now</span><span class="hint" id="syncNote" role="status">Not synced yet</span></div>
-        <div class="control"><button id="syncNow" class="primary">Sync now</button></div>
-      </div>
-    </div>
-    <details>
-      <summary>More options</summary>
-      <div class="group">
-        <div class="row">
-          <label for="layout" class="label">Folder layout</label>
-          <div class="control"><select id="layout">
-            <option value="sorted">Sorted: Syllabus, Course documents, Assignments</option>
-            <option value="mirror">Mirror Avenue's own module folders</option>
-          </select></div>
-        </div>
-        <div class="row stack">
-          <span class="label" id="kindsLabel">What to download</span>
-          <div id="kinds" class="kinds" role="group" aria-labelledby="kindsLabel"></div>
-        </div>
-      </div>
+  <section id="connections" hidden>
+    <p>Connect an assistant to search, read and download course material through MCP. Restart the assistant after connecting.</p>
+    <p id="cliWarning" class="warn" hidden>Move Avenue Sync to Applications and reopen it before connecting.</p>
+    <h2>Assistants</h2>
+    <ul class="panel" id="assistants"></ul>
+    <h2>Terminal</h2>
+    <div class="panel row"><span class="tile" data-icon="terminal"></span><div class="grow"><b>avenue</b><small id="cliHint"></small></div><button id="installCli">Install</button></div>
+    <details class="panel"><summary>Other MCP clients</summary>
+      <p>Merge the Avenue entry into your client's stdio configuration. Keep your other servers.</p><pre id="config"></pre><button id="copyConfig">Copy configuration</button>
     </details>
+    <p>Connected assistants can also change automatic sync. Material you request may be sent to your assistant’s provider.</p>
   </section>
-
-  <section aria-labelledby="h-courses">
-    <div class="heading-row"><h2 id="h-courses">Courses</h2><button id="refreshCourses" class="link">Refresh from Avenue</button></div>
-    <ul id="courses" class="group"></ul>
-    <p class="note" id="coursesEmpty" hidden>No courses yet. Save your sign-in, then refresh.</p>
+  <section id="activity" hidden>
+    <p>Recent sign-ins and file transfers since you opened Avenue Sync.</p>
+    <div class="bar"><h2>Session log</h2><label class="inline"><input type="checkbox" id="errors">Errors only</label></div>
+    <ol class="panel" id="events"></ol>
   </section>
-
-  <p class="toast" id="message" role="status" aria-live="polite"></p>
+  <section id="settings" hidden>
+    <p>Choose how Avenue Sync saves files from the courses you’ve switched on.</p>
+    <h2>Schedule</h2>
+    <div class="panel">
+      <div class="row"><label class="grow" for="autoSync"><b>Automatic sync</b><small>Download new items in the background, starting now.</small></label><input type="checkbox" id="autoSync" role="switch"></div>
+      <div class="row" id="intervalRow"><label class="grow" for="interval">Check every</label><input type="number" id="interval" min="15" max="10080" required>minutes</div>
+    </div>
+    <h2>Storage</h2>
+    <div class="panel">
+      <div class="row"><div class="grow"><b>Download folder</b><small id="root"></small></div><button id="pickRoot">Choose folder</button></div>
+      <div class="row"><label class="grow" for="layout">Folder layout</label><select id="layout"><option value="sorted">Sort by content type</option><option value="mirror">Mirror Avenue modules</option></select></div>
+    </div>
+    <h2 id="types">Content types</h2>
+    <div id="kinds" role="group" aria-labelledby="types" class="panel"></div>
+  </section>
+  <section id="account" hidden>
+    <h2>McMaster account</h2>
+    <form class="panel" id="login">
+      <div class="row"><label for="macId">MacID</label><div class="field"><input id="macId" required maxlength="40" pattern="[a-zA-Z0-9._\-]+" autocomplete="username" spellcheck="false" placeholder="Your MacID"><span>@mcmaster.ca</span></div></div>
+      <div class="row"><label for="password">Password</label><input id="password" type="password" maxlength="256" autocomplete="current-password" placeholder="Your McMaster password"></div>
+      <div class="row"><button type="button" id="showWindow" class="link">Open sign-in window</button><button class="primary" id="savePassword">Sign in</button></div>
+    </form>
+    <p id="detail" role="status"></p>
+    <p>Avenue Sync stores your password using this computer’s encryption service. Approve Microsoft sign-in requests on your phone.</p>
+    <button id="signOut" hidden>Sign out and forget account</button>
+    <dialog id="confirm"><h2>Forget this account?</h2><p>This clears the saved sign-in, course index, cached text and sync preferences. Your downloaded files stay on disk.</p><form method="dialog" class="tools"><button>Cancel</button><button value="forget" class="primary">Sign out</button></form></dialog>
+  </section>
 </main>
+<div id="message" role="status" hidden></div>
 <script src="settings.js"></script>
 </body>
 </html>

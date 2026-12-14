@@ -19,24 +19,63 @@ const fitPlanned = (root, relative, platform) => fitRelative(root, relative.spli
 // A failed write only costs a later crawl, so it must never stop a search or a sync.
 const remember = (catalog, courseId, entry) => catalog?.put(courseId, entry).catch(() => {});
 
-const exists = (file) => fsp.access(file).then(() => true, () => false);
-
-async function freeName(root, relative) {
-  const { dir, name, ext } = path.parse(relative);
-  for (let n = 2; n < 10000; n += 1) {
-    const candidate = path.join(dir, `${name} (${n})${ext}`);
-    if (!(await exists(path.join(root, candidate)))) return candidate;
+// Walk one directory at a time so a linked course folder cannot redirect a write.
+async function checkParents(root, file, create = false) {
+  const relative = path.relative(root, file);
+  const portable = relative.split(path.sep).join('/');
+  if (!core.isConfined(portable) || /[\\:]/.test(portable)) {
+    throw new Error('Refusing path outside the course folder');
   }
-  throw new Error(`No free file name for ${relative}`);
+  let dir = path.resolve(root);
+  if (create) await fsp.mkdir(dir, { recursive: true });
+  for (const segment of ['', ...relative.split(path.sep).slice(0, -1)]) {
+    dir = path.join(dir, segment);
+    if (create && segment) {
+      try { await fsp.mkdir(dir); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    }
+    if (!(await fsp.lstat(dir)).isDirectory()) throw new Error('Refusing a linked or invalid course folder');
+  }
 }
 
-// Never overwrites: a file already on disk is adopted on first sight, and a changed
-// revision lands beside the old copy under a numbered name.
-async function resolveTarget(root, relative, hasEntry) {
-  if (!core.isConfined(relative)) throw new Error(`Refusing path outside the course folder: ${relative}`);
-  if (!(await exists(path.join(root, relative)))) return { relative, adopt: false };
-  if (!hasEntry) return { relative, adopt: true };
-  return { relative: await freeName(root, relative), adopt: false };
+async function safeFile(root, file, sha256) {
+  try {
+    if (!root || !path.isAbsolute(file) || file !== path.resolve(file)) return false;
+    await checkParents(root, file);
+    if (!(await fsp.lstat(file)).isFile()) return false;
+    return sha256 === undefined || (await hashFile(file)) === sha256;
+  } catch { return false; }
+}
+
+async function resolveTarget(root, relative) {
+  if (!core.isConfined(relative) || /[\\:]/.test(relative)) throw new Error(`Refusing path outside the course folder: ${relative}`);
+  const file = path.join(root, relative);
+  await checkParents(root, file, true);
+  return file;
+}
+
+// Publish without replacing a file created during the download, including by another worker.
+async function publish(root, temporary, file, { bytes, sha256 }, index) {
+  await checkParents(root, file);
+  const { dir, name, ext } = path.parse(file);
+  const twin = index?.lookup(path.basename(file), bytes);
+  if (twin && twin !== file && await safeFile(root, twin, sha256)) return { savedAs: twin, adopted: true };
+  for (let n = 1; n < 10000; n += 1) {
+    const candidate = n === 1 ? file : path.join(dir, `${name} (${n})${ext}`);
+    try {
+      try { await fsp.link(temporary, candidate); }
+      catch (error) {
+        // Some removable volumes do not support hard links.
+        if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) throw error;
+        await fsp.copyFile(temporary, candidate, fs.constants.COPYFILE_EXCL);
+      }
+      index?.add(candidate, bytes);
+      return { savedAs: candidate, adopted: false };
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (await safeFile(root, candidate, sha256)) return { savedAs: candidate, adopted: true };
+    }
+  }
+  throw new Error(`No free file name for ${file}`);
 }
 
 async function hashFile(file) {
@@ -45,20 +84,7 @@ async function hashFile(file) {
   return hash.digest('hex');
 }
 
-async function atomicWrite(file, writer) {
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.part`;
-  try {
-    const result = await writer(temporary);
-    await fsp.rename(temporary, file);
-    return result;
-  } catch (error) {
-    await fsp.rm(temporary, { force: true });
-    throw error;
-  }
-}
-
-async function downloadTo(fetchFn, url, file, sleep) {
+async function downloadTo({ fetchFn, url, file, temporary, sleep, root }) {
   let lastError;
   for (let attempt = 1; attempt <= DOWNLOAD_ATTEMPTS; attempt += 1) {
     try {
@@ -67,17 +93,17 @@ async function downloadTo(fetchFn, url, file, sleep) {
       if ((response.headers.get('content-type') || '').includes('text/html') && !HTML_OK.test(file)) {
         throw new Error('Avenue sent a web page instead of the file; the session may have expired');
       }
-      return await atomicWrite(file, async (temporary) => {
-        const hash = crypto.createHash('sha256');
-        let bytes = 0;
-        const body = Readable.fromWeb(response.body);
-        body.on('data', (chunk) => { hash.update(chunk); bytes += chunk.length; });
-        await pipeline(body, fs.createWriteStream(temporary, { mode: 0o644 }));
-        return { bytes, sha256: hash.digest('hex') };
-      });
+      await checkParents(root, file);
+      const hash = crypto.createHash('sha256');
+      let bytes = 0;
+      const body = Readable.fromWeb(response.body);
+      body.on('data', (chunk) => { hash.update(chunk); bytes += chunk.length; });
+      await pipeline(body, fs.createWriteStream(temporary, { mode: 0o644, flags: 'wx' }));
+      return { bytes, sha256: hash.digest('hex') };
     } catch (error) {
       // A lapsed session will not come back by asking again; the job signs in and reruns instead.
-      if (error.expired) throw error;
+      if (error.expired || error.code === 'EEXIST') throw error;
+      if (await safeFile(root, temporary)) await fsp.rm(temporary, { force: true });
       lastError = error;
       if (attempt < DOWNLOAD_ATTEMPTS) await sleep(RETRY_BASE_MS * 2 ** (attempt - 1));
     }
@@ -85,11 +111,9 @@ async function downloadTo(fetchFn, url, file, sleep) {
   throw lastError;
 }
 
-async function writeText(file, text) {
-  return atomicWrite(file, async (temporary) => {
-    await fsp.writeFile(temporary, text, { mode: 0o644 });
-    return { bytes: Buffer.byteLength(text), sha256: crypto.createHash('sha256').update(text).digest('hex') };
-  });
+async function writeText(temporary, text) {
+  await fsp.writeFile(temporary, text, { mode: 0o644, flag: 'wx' });
+  return { bytes: Buffer.byteLength(text), sha256: crypto.createHash('sha256').update(text).digest('hex') };
 }
 
 async function loadManifest(file) {
@@ -101,7 +125,12 @@ async function loadManifest(file) {
 }
 
 async function saveManifest(file, manifest) {
-  await atomicWrite(file, (temporary) => fsp.writeFile(temporary, JSON.stringify(manifest, null, 2), { mode: 0o600 }));
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${crypto.randomUUID()}.part`;
+  try {
+    await fsp.writeFile(temporary, JSON.stringify(manifest, null, 2), { mode: 0o600, flag: 'wx' });
+    await fsp.rename(temporary, file);
+  } finally { await fsp.rm(temporary, { force: true }); }
 }
 
 const AVENUE_ORIGIN = 'https://avenue.cllmcmaster.ca';
@@ -196,7 +225,7 @@ async function runAvenueSync(deps) {
   const {
     fetchFn, root, manifestFile, log = () => {}, setProgress = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
     now = () => new Date(), platform = process.platform, overrides = {}, pick = () => ({ enabled: true, destination: '' }),
-    only = null, index = null, onCourses = () => {}, catalog = null,
+    verifyLegacy = true, only = null, index = null, onCourses = () => {}, catalog = null,
   } = deps;
   const settings = { ...core.DEFAULT_SETTINGS, ...overrides, concurrency: CONCURRENCY };
   const crawler = newCrawler(fetchFn, settings);
@@ -235,16 +264,21 @@ async function runAvenueSync(deps) {
       if (only && !only.has(core.keyOf(item.topic))) continue;
       work.push({ ...item, target: place(item.path), course });
     }
-    // An id that is already downloaded still answers with its path; one whose file was deleted is fetched again.
-    if (only) {
-      for (const topic of outcome.topics) {
-        const key = core.keyOf(topic);
-        if (!only.has(key)) continue;
-        found.add(key);
-        const entry = manifest.entries[key];
-        if (planned.has(key) || entry?.status !== 'ok' || !entry.savedAs) continue;
-        if (await exists(entry.savedAs)) have.push(entry.savedAs);
-        else work.push({ topic, path: entry.path, target: place(entry.path), course });
+    // Recheck the ledger on full passes too. A file may have moved or the root may have changed.
+    for (const topic of outcome.topics) {
+      const key = core.keyOf(topic);
+      if ((only && !only.has(key)) || found.has(key)) continue;
+      found.add(key);
+      const entry = manifest.entries[key];
+      if (planned.has(key) || entry?.status !== 'ok' || !settings.kinds[topic.kind]) continue;
+      // Scheduled runs must not silently download a student's entire old library.
+      // Explicit Sync now or an individual read/get can verify an older entry.
+      if (!entry.sha256 && !verifyLegacy && await safeFile(root, entry.savedAs)) continue;
+      if (entry.sha256 && await safeFile(root, entry.savedAs, entry.sha256)) {
+        if (only) have.push(entry.savedAs);
+      } else {
+        unchanged -= 1;
+        work.push({ topic, path: entry.path, target: place(entry.path), course });
       }
     }
     log(`Avenue: ${course.code} has ${outcome.topics.length} items.`);
@@ -262,24 +296,20 @@ async function runAvenueSync(deps) {
   await pool.map(work, async ({ topic, path: planned, target: wanted, course }) => {
     if (expired) return;
     try {
-      const hasEntry = Boolean(manifest.entries[core.keyOf(topic)]);
-      const target = await resolveTarget(root, fitPlanned(root, wanted, platform), hasEntry);
-      const file = path.join(root, target.relative);
-      let savedAs = file;
-      let outcome;
-      if (target.adopt) {
-        outcome = { bytes: (await fsp.stat(file)).size };
-        adopted += 1;
-      } else {
-        outcome = topic.inlineBody !== null ? await writeText(file, topic.inlineBody) : await downloadTo(fetchFn, topic.downloadUrl, file, sleep);
-        downloaded += 1;
-        // The same name and size already on disk means this download is a double, so it goes.
-        // Same name and size is only a hint; the bytes must match too, or two different files would collapse into one.
-        const twin = index?.lookup(path.basename(file), outcome.bytes);
-        if (twin && twin !== file && (await hashFile(twin).catch(() => null)) === outcome.sha256) { await fsp.rm(file, { force: true }); savedAs = twin; downloaded -= 1; adopted += 1; } else index?.add(file, outcome.bytes);
+      const file = await resolveTarget(root, fitPlanned(root, wanted, platform));
+      const temporary = path.join(path.dirname(file), `${crypto.randomBytes(8).toString('hex')}.part`);
+      try {
+        const outcome = topic.inlineBody !== null ? await writeText(temporary, topic.inlineBody)
+          : await downloadTo({ fetchFn, url: topic.downloadUrl, file, temporary, sleep, root });
+        const result = await publish(root, temporary, file, outcome, index);
+        if (result.adopted) adopted += 1;
+        else downloaded += 1;
+        saved.push(result.savedAs);
+        manifest = core.recordResult(manifest, topic, planned, 'ok', { bytes: outcome.bytes, savedAs: result.savedAs, at: now().toISOString() });
+        manifest.entries[core.keyOf(topic)].sha256 = outcome.sha256;
+      } finally {
+        if (await safeFile(root, temporary)) await fsp.rm(temporary, { force: true });
       }
-      saved.push(savedAs);
-      manifest = core.recordResult(manifest, topic, planned, 'ok', { bytes: outcome.bytes, savedAs, at: now().toISOString() });
     } catch (error) {
       if (error.expired) { expired = error; return; }
       failed += 1;
@@ -294,8 +324,8 @@ async function runAvenueSync(deps) {
   if (expired) { await saveManifest(manifestFile, manifest); throw expired; }
   const finishedAt = now().toISOString();
   // A targeted pass must not claim the whole course is synced, or a later full sync would trust it.
-  if (!only) for (const course of courses) manifest = core.markCourseSynced(manifest, course.orgUnitId, finishedAt);
-  await saveManifest(manifestFile, only ? manifest : { ...manifest, lastSyncedAt: finishedAt });
+  if (!only && !failed) for (const course of courses) manifest = core.markCourseSynced(manifest, course.orgUnitId, finishedAt);
+  await saveManifest(manifestFile, only || failed ? manifest : { ...manifest, lastSyncedAt: finishedAt });
   const missing = only ? [...only].filter((id) => !found.has(id)) : [];
   return { courses: courses.length, downloaded, adopted, unchanged, failed, skipped: core.countSkips(skips), saved: [...saved, ...have], have: have.length, missing, finishedAt };
 }
@@ -308,4 +338,4 @@ function summarize(result) {
   return `Avenue sync: ${parts.join(', ')} across ${result.courses} course${result.courses === 1 ? '' : 's'}.${tail}`;
 }
 
-module.exports = { AVENUE_ORIGIN, listCourses, resolveCourse, matchTopics, findTopics, courseCatalog, courseDeadlines, runAvenueSync, summarize, resolveTarget, loadManifest };
+module.exports = { AVENUE_ORIGIN, listCourses, resolveCourse, matchTopics, findTopics, courseCatalog, courseDeadlines, runAvenueSync, summarize, resolveTarget, safeFile, loadManifest };

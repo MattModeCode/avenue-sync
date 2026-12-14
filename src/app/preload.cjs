@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('avenue', Object.freeze({
   initial: () => invoke('avenue:initial'),
   save: (settings) => invoke('avenue:save', settings),
   savePassword: (password) => invoke('avenue:password', password),
+  signOut: () => invoke('avenue:sign-out'),
   signIn: () => invoke('avenue:sign-in'),
   showSignInWindow: () => invoke('avenue:show-window'),
   syncNow: () => invoke('avenue:sync-now'),
@@ -19,5 +20,6 @@ contextBridge.exposeInMainWorld('avenue', Object.freeze({
   openFolder: () => invoke('avenue:open-folder'),
   installCli: () => invoke('avenue:install-cli'),
   connect: (assistant) => invoke('avenue:connect', assistant),
-  onLog: (callback) => ipcRenderer.on('avenue:log', (_event, value) => callback(value)),
+  onLog: (callback) => { ipcRenderer.on('avenue:log', (_event, value) => callback(value)); },
+  onProgress: (callback) => { ipcRenderer.on('avenue:progress', (_event, value) => callback(value)); },
 }));

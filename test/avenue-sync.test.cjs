@@ -274,3 +274,61 @@ test('the same deadline reported twice (folder and calendar) is listed once', ()
   ];
   assert.equal(uniqueDeadlines(items).length, 3);
 });
+
+test('an existing target is reused only after a hash match, including on later passes', async () => {
+  const dir = temp();
+  const root = path.join(dir, 'out');
+  const deps = { fetchFn: createFakeAvenue().fetchFn, sleep, root, manifestFile: path.join(dir, 'm.json'), only: new Set(['100/file/10']) };
+  const [file] = (await a.runAvenueSync(deps)).saved;
+  const second = await a.runAvenueSync({ ...deps, manifestFile: path.join(dir, 'other.json') });
+  assert.equal(second.adopted, 1);
+  assert.deepEqual(second.saved, [file]);
+  fs.writeFileSync(file, 'SYLLABUS BYTES');
+  const third = await a.runAvenueSync(deps);
+  assert.equal(third.downloaded, 1);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'SYLLABUS BYTES');
+  assert.equal(fs.readFileSync(third.saved[0], 'utf8'), 'syllabus bytes');
+  assert.match(third.saved[0], /Syllabus \(2\)\.pdf$/);
+});
+
+test('full sync restores missing files and replaces stale paths after a root change', async () => {
+  const dir = temp();
+  const deps = { fetchFn: createFakeAvenue().fetchFn, sleep, root: path.join(dir, 'out'), manifestFile: path.join(dir, 'm.json') };
+  const first = await a.runAvenueSync(deps);
+  fs.rmSync(first.saved[0]);
+  const second = await a.runAvenueSync(deps);
+  assert.deepEqual(second.saved, [first.saved[0]]);
+  assert.equal(second.unchanged, 1);
+  const root = path.join(dir, 'out2');
+  const third = await a.runAvenueSync({ ...deps, root });
+  assert.equal(third.downloaded, 2);
+  assert.equal(third.unchanged, 0);
+  assert.deepEqual(third.saved.sort(), files(root).sort());
+});
+
+test('concurrent downloads to one target preserve both distinct files', async () => {
+  const dir = temp();
+  const root = path.join(dir, 'out');
+  const results = await Promise.all(['one', 'two'].map((body) => {
+    const fake = createFakeAvenue();
+    const fetchFn = (url) => url.endsWith('/DirectFileTopicDownload') ? new Response(body) : fake.fetchFn(url);
+    return a.runAvenueSync({ fetchFn, sleep, root, manifestFile: path.join(dir, body), only: new Set(['100/file/10']) });
+  }));
+  assert.deepEqual(results.map((r) => fs.readFileSync(r.saved[0], 'utf8')), ['one', 'two']);
+  assert.equal(files(root).length, 2);
+});
+
+test('background passes defer legacy verification until an explicit request', async () => {
+  const dir = temp();
+  const manifestFile = path.join(dir, 'm.json');
+  const deps = { fetchFn: createFakeAvenue().fetchFn, sleep, root: path.join(dir, 'out'), manifestFile };
+  await a.runAvenueSync(deps);
+  const manifest = await a.loadManifest(manifestFile);
+  for (const entry of Object.values(manifest.entries)) delete entry.sha256;
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+  const automatic = await a.runAvenueSync({ ...deps, verifyLegacy: false });
+  assert.equal(automatic.downloaded + automatic.adopted, 0);
+  const explicit = await a.runAvenueSync(deps);
+  assert.equal(explicit.adopted, 2);
+  assert.ok(Object.values((await a.loadManifest(manifestFile)).entries).every((e) => e.sha256));
+});

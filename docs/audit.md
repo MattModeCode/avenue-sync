@@ -1,0 +1,26 @@
+# Avenue Sync audit
+
+Reviewed against [5bdb526](https://github.com/MattModeCode/avenue-sync/tree/5bdb526) on December 13, 2026. The review covered the Electron window and preload, sign-in and session lifecycle, local storage, the D2L crawler and sync planner, document extraction, CLI, MCP server, assistant setup and installer workflow.
+
+## Findings and changes
+
+| Area | What changed | How to check |
+| --- | --- | --- |
+| File integrity | A matching name could attach an unrelated local file to a course. Sync now compares SHA-256 digests, checks the destination for links, and publishes without replacing a concurrent download. | Run the sync and path tests. They cover collisions, edited files, linked folders, missing files and a changed download root. |
+| Account changes | Editing a MacID could leave the previous account’s cookies and index in use. Switching accounts now requires signing out. That clears local credentials, browser data, course records and cached text while leaving downloads in place. | Sign out of a disposable test account. Check the empty account form, the course list and the original download folder. |
+| Desktop state | Settings could overwrite a change made by an assistant. The renderer sends changed fields, refreshes external settings, shows progress and reports partial failures. | Toggle automatic sync in a test profile and inspect the schedule. Check activity after a failed transfer. |
+| Assistant registration | Claude Code parsed the server name as an environment variable. Setup now passes the name first. Configuration checks verify the executable, script, MCP argument and Node mode. An unrelated setup failure no longer triggers removal. | Run the command-line and registration tests. Reopen the client and call `avenue_status`. |
+| MCP and CLI | Unvalidated arguments could widen a sync. Tools now reject invalid inputs, ignore notifications and negotiate supported versions. The CLI honours course filters and fresh announcement lookups. Cold launches drop the inherited Node-mode flag. | Run the CLI tests, including all 12 tools over stdio against a local test API. |
+| Local boundary | IPC checks the settings window, main frame and page URL. Session checks read a bounded HTML prefix. The app reports incomplete downloads through status and waiting clients. | Run the session tests and Electron smoke test. |
+| Packaging | Smoke tests now load the renderer, start the copied MCP server with the app executable, list tools and call status. Release builds also read synthetic PDF and DOCX files through the packaged worker. | Run `npm run dist` and `node scripts/check-package.cjs` on the target platform. |
+
+## Upgrade behaviour
+
+Older downloads have no stored digest. Scheduled sync leaves existing legacy files alone. A manual sync fetches the selected courses’ older items once for comparison, which can use substantial bandwidth. A single read or download verifies just the requested item. Local text search reports unverified items separately. Files that no longer match are preserved and new copies get numbered names.
+
+## Verification and limits
+
+- The 130-test suite passed locally. Electron startup, the packaged MCP bridge and document extraction passed on Apple silicon. The interface was exercised with sample enrolments at desktop and compact widths.
+- Assistant registration was checked with temporary Codex and Claude Code profiles. Claude Desktop configuration was tested with fixtures. A fresh Microsoft sign-in, a live course download and an interactive Claude Desktop session remain unverified.
+- The production dependency audit reported no advisories. Updating the transitive `tar` dependency removed the high-severity build finding. The development audit still reported 11 moderate findings in the packaging tree involving `glob` and `minimatch`. The suggested forced fix downgrades the builder across a major version. Recheck the build chain before releasing.
+- Windows and Intel Mac packages were not run locally. The release workflow checks the package matching the runner architecture. This review covers normal use and failure cases. It does not certify protection against another process with access to the same OS account.

@@ -26,7 +26,7 @@ test('the shim works end to end with node standing in for the app binary', { ski
 
 test('MCP registration uses absolute paths and the node-mode variable, for Claude Code, Codex and Claude Desktop', () => {
   const m = mcpCommands('/Applications/Avenue Sync.app/Contents/MacOS/Avenue Sync', '/data/cli/avenue.cjs');
-  assert.match(m.claudeCode, /^claude mcp add --scope user --env ELECTRON_RUN_AS_NODE=1 avenue -- /);
+  assert.match(m.claudeCode, /^claude mcp add --scope user avenue --env ELECTRON_RUN_AS_NODE=1 -- /);
   assert.match(m.codex, /^codex mcp add avenue --env ELECTRON_RUN_AS_NODE=1 -- /);
   const desktop = JSON.parse(m.claudeDesktop).mcpServers.avenue;
   assert.deepEqual(desktop.args, ['/data/cli/avenue.cjs', 'mcp']);

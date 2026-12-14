@@ -37,7 +37,11 @@ function readBody(request) {
       chunks.push(chunk);
     });
     request.on('end', () => {
-      try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); } catch { reject(new ApiError('Body must be JSON.')); }
+      try {
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error();
+        resolve(body);
+      } catch { reject(new ApiError('Body must be JSON.')); }
     });
     request.on('error', reject);
   });
@@ -58,7 +62,7 @@ function createApi({ token, handlers }) {
     const key = `${request.method} ${url.pathname}`;
     if (key === 'GET /status') return [200, await handlers.status()];
     if (key === 'GET /courses') return [200, { courses: await handlers.courses() }];
-    if (key === 'GET /log') return [200, { events: handlers.log() }];
+    if (key === 'GET /log') return [200, { events: await handlers.log() }];
     if (key === 'GET /files') {
       const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || DEFAULT_LIMIT, 1), MAX_LIMIT);
       return [200, { files: await handlers.files({ course: url.searchParams.get('course') || '', limit }) }];
@@ -86,7 +90,7 @@ function createApi({ token, handlers }) {
       if (since && Number.isNaN(Date.parse(since))) throw new ApiError('since must be a date like 2026-12-01.');
       return [200, await handlers.news({ course: url.searchParams.get('course') || '', since, limit: number(url, 'limit', FIND_LIMIT, 1, MAX_LIMIT), fresh: url.searchParams.get('fresh') === '1' })];
     }
-    if (key === 'POST /open') return [200, handlers.openSettings()];
+    if (key === 'POST /open') return [200, await handlers.openSettings()];
     if (key === 'POST /auto') {
       const body = await readBody(request);
       if (typeof body.on !== 'boolean') throw new ApiError('Send { "on": true } or { "on": false }.');
@@ -100,7 +104,11 @@ function createApi({ token, handlers }) {
     }
     if (key === 'POST /sync') {
       const body = await readBody(request);
-      return [202, await handlers.sync({ courses: Array.isArray(body.courses) ? body.courses.map(String) : [] })];
+      if (Object.keys(body).some((key) => key !== 'courses') || (body.courses !== undefined &&
+        (!Array.isArray(body.courses) || !body.courses.every((name) => typeof name === 'string' && name.trim())))) {
+        throw new ApiError('Send courses as a list of course names.');
+      }
+      return [202, await handlers.sync({ courses: body.courses || [] })];
     }
     throw new ApiError('Not found.', 404);
   }

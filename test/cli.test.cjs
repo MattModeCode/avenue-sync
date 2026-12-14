@@ -29,7 +29,7 @@ async function withApp(overrides, run) {
     read: ({ id, offset, maxChars }) => { calls.push(['read', id, offset, maxChars]); return { id, title: 'Syllabus', path: '/r/a.pdf', text: 'Midterm on Oct 22', chars: 40, offset, next: 17 }; },
     grep: ({ course, words, limit }) => { calls.push(['grep', course, words, limit]); return { searched: 2, skipped: 0, hits: [{ id: '1/file/10', course: 'DEMO 1A03', title: 'Syllabus', at: 5, snippet: 'Midterm on Oct 22' }] }; },
     due: ({ course, days, fresh }) => { calls.push(['due', course, days, fresh]); return { days, items: [{ course: 'DEMO 1A03', title: 'Lab 2', dueAt: '2026-12-10T15:00:00.000Z', url: '' }] }; },
-    news: ({ course, since, limit }) => { calls.push(['news', course, since, limit]); return { matched: 1, more: 0, items: [{ id: '1/announcement/5', course: 'DEMO 1A03', title: 'Room change', date: '2026-12-02T12:00:00.000Z' }] }; },
+    news: ({ course, since, limit, fresh }) => { calls.push(['news', course, since, limit, fresh]); return { matched: 1, more: 0, items: [{ id: '1/announcement/5', course: 'DEMO 1A03', title: 'Room change', date: '2026-12-02T12:00:00.000Z' }] }; },
     get: ({ ids }) => { calls.push(['get', ids]); return { downloaded: ids.length, adopted: 0, failed: 0, saved: ['/r/a.pdf'] }; },
     sync: ({ courses }) => { calls.push(['sync', courses]); return { started: ['avenue'], courses }; },
     ...overrides,
@@ -77,8 +77,8 @@ test('the new commands reach their handlers and print compact text', async () =>
     assert.match(grep.stdout, /1\/file\/10 \[DEMO 1A03\] Syllabus: Midterm on Oct 22/);
     assert.match((await cli(env, 'due', '--days', '3')).stdout, /DEMO 1A03 {2}Lab 2/);
     assert.deepEqual(calls.at(-1), ['due', '', 3, false]);
-    assert.match((await cli(env, 'news', '--since', '2026-12-01')).stdout, /1\/announcement\/5 \[DEMO 1A03\] Room change/);
-    assert.deepEqual(calls.at(-1), ['news', '', '2026-12-01', 20]);
+    assert.match((await cli(env, 'news', '--since', '2026-12-01', '--fresh')).stdout, /1\/announcement\/5 \[DEMO 1A03\] Room change/);
+    assert.deepEqual(calls.at(-1), ['news', '', '2026-12-01', 20, true]);
   });
 });
 
@@ -138,8 +138,11 @@ test('auto, sync and files reach their handlers with the right arguments', async
   await withApp({}, async ({ env, calls }) => {
     await cli(env, 'auto', 'on');
     await cli(env, 'sync', 'math', 'phys');
-    await cli(env, 'files', 'math', '--limit', '5');
-    assert.deepEqual(calls, [['auto', true], ['sync', ['math', 'phys']], ['files', 'math', 5]]);
+    await cli(env, 'sync', '--course', 'math');
+    assert.equal((await cli(env, 'sync', '--course', ' ')).code, 1);
+    assert.equal((await cli(env, 'sync', 'phys', '--course', 'math')).code, 1);
+    await cli(env, 'files', '--course', 'math', '--limit', '5');
+    assert.deepEqual(calls, [['auto', true], ['sync', ['math', 'phys']], ['sync', ['math']], ['files', 'math', 5]]);
     assert.equal((await cli(env, 'auto', 'maybe')).code, 1);
   });
 });
@@ -172,39 +175,113 @@ test('item ids look like orgUnit/kind/topic', () => {
 // ---- MCP ----
 
 function mcp(env, messages) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI, 'mcp'], { env });
     let out = '';
-    child.stdout.on('data', (chunk) => { out += chunk; });
-    child.on('close', () => resolve(out.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))));
-    for (const message of messages) child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+    let err = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { out += chunk; });
+    child.stderr.on('data', (chunk) => { err += chunk; });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code || err) return reject(new Error('MCP exit ' + code + ': ' + err));
+      resolve(out);
+    });
+    for (const message of messages) {
+      const line = typeof message === 'string' ? message : JSON.stringify({ jsonrpc: '2.0', ...message });
+      child.stdin.write(line + '\n');
+    }
     child.stdin.end();
-  });
+  }).then((out) => out.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)));
 }
 
-test('MCP: initialize, list tools, and call find and get through the same API', async () => {
-  await withApp({}, async ({ env, calls }) => {
+const toolCall = (id, name, args) => ({ id, method: 'tools/call', params: { name: 'avenue_' + name, arguments: args } });
+
+test('MCP: negotiate, list and call all twelve tools through stdio', async () => {
+  await withApp({ log: () => [{ time: 0, message: 'Log entry' }] }, async ({ env, calls }) => {
+    const cases = {
+      status: [{}, /sign-in signed-in/],
+      courses: [{}, /Calculus/],
+      files: [{ course: 'math', limit: 5 }, /No files yet/],
+      find: [{ course: 'math', query: 'syllabus' }, /^1 of 3 items in math:\n1\/file\/10 new file Week 1 \/ Syllabus$/],
+      read: [{ id: '1/file/10', offset: 2, max: 300 }, /continue with --offset 17/],
+      grep: [{ query: 'midterm' }, /Midterm on Oct 22/],
+      due: [{ days: 7, fresh: true }, /Lab 2/],
+      news: [{ since: '2026-12-01', fresh: true }, /Room change/],
+      get: [{ ids: ['1/file/10'] }, /Downloaded 1/],
+      sync: [{ courses: ['math'], wait: false }, /started/],
+      auto: [{ on: false }, /"autoSync":false/],
+      log: [{}, /Log entry/],
+    };
     const replies = await mcp(env, [
-      { id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } },
+      { id: 0, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } } },
       { method: 'notifications/initialized' },
-      { id: 2, method: 'tools/list' },
-      { id: 3, method: 'tools/call', params: { name: 'avenue_find', arguments: { course: 'math', query: 'syllabus' } } },
-      { id: 4, method: 'tools/call', params: { name: 'avenue_get', arguments: { ids: ['1/file/10'] } } },
-      { id: 5, method: 'tools/call', params: { name: 'avenue_nope', arguments: {} } },
-      { id: 6, method: 'bogus' },
+      { id: 1, method: 'tools/list' },
+      ...Object.entries(cases).map(([name, [args]]) => toolCall(name, name, args)),
     ]);
     const byId = Object.fromEntries(replies.map((r) => [r.id, r]));
-    assert.equal(replies.length, 6, 'a notification gets no reply');
-    assert.ok(byId[1].result.capabilities.tools);
-    const names = byId[2].result.tools.map((t) => t.name);
-    for (const name of ['avenue_find', 'avenue_read', 'avenue_grep', 'avenue_due', 'avenue_news', 'avenue_get']) assert.ok(names.includes(name), name);
-    assert.ok(byId[2].result.tools.find((t) => t.name === 'avenue_read').inputSchema.required.includes('id'));
-    assert.deepEqual(byId[2].result.tools.find((t) => t.name === 'avenue_find').inputSchema.required, []);
-    // Compact text, not pretty JSON: this is what an assistant pays tokens for.
-    assert.match(byId[3].result.content[0].text, /^1 of 3 items in math:\n1\/file\/10 new file Week 1 \/ Syllabus$/);
-    assert.deepEqual(calls.map((c) => c[0]), ['find', 'get']);
-    assert.equal(byId[5].result.isError, true);
-    assert.equal(byId[6].error.code, -32601);
+    assert.equal(replies.length, 14);
+    assert.ok(replies.every((r) => r.jsonrpc === '2.0'));
+    assert.ok(byId[0].result.capabilities.tools);
+    assert.equal(byId[0].result.protocolVersion, '2025-11-25');
+    const schemas = Object.fromEntries(byId[1].result.tools.map((tool) => [tool.name, tool.inputSchema]));
+    assert.deepEqual(Object.keys(schemas).sort(), Object.keys(cases).map((name) => 'avenue_' + name).sort());
+    assert.deepEqual(schemas.avenue_read.required, ['id']);
+    assert.deepEqual(schemas.avenue_find.required, []);
+    assert.equal(schemas.avenue_get.properties.ids.items.pattern, ID_PATTERN.source);
+    assert.equal(schemas.avenue_news.properties.fresh.type, 'boolean');
+    assert.equal(schemas.avenue_due.properties.days.type, 'integer');
+    for (const [name, [, expected]] of Object.entries(cases)) {
+      assert.equal(schemas['avenue_' + name].additionalProperties, false);
+      assert.ok(!byId[name].result.isError, name);
+      assert.match(byId[name].result.content[0].text, expected, name);
+    }
+    assert.deepEqual(calls.find(([name]) => name === 'news'), ['news', '', '2026-12-01', 20, true]);
+    assert.deepEqual(calls.find(([name]) => name === 'sync'), ['sync', ['math']]);
+  });
+});
+
+test('MCP: honour supported versions and propose the latest for unknown versions', async () => {
+  for (const version of ['2024-11-05', '2025-03-26', '2025-06-18', 'future']) {
+    const [reply] = await mcp({ ...process.env, AVENUE_SYNC_NO_LAUNCH: '1' }, [
+      { id: 1, method: 'initialize', params: { protocolVersion: version } },
+    ]);
+    assert.equal(reply.result.protocolVersion, version === 'future' ? '2025-11-25' : version);
+  }
+});
+
+test('MCP: invalid messages and notifications cannot run tools, and ping still works', async () => {
+  await withApp({}, async ({ env, calls }) => {
+    const replies = await mcp(env, [
+      '{', 'null', '[]', '{}', { ...toolCall(10, 'sync'), jsonrpc: '1.0' }, toolCall(null, 'sync'),
+      toolCall(undefined, 'sync'), { method: 'ping' }, { method: 'notifications/cancelled' },
+      { id: 1, method: 'bogus' },
+      { id: 2, method: 'tools/call', params: { name: 'sync' } },
+      toolCall(3, 'toString'), toolCall(4, 'open'), toolCall(5, 'nope'), toolCall(6, 'sync', null), toolCall(7, 'sync', []),
+      { id: 8, method: 'tools/call', params: { name: 'avenue_sync', courses: ['math'] } },
+      { id: 9, method: 'ping' },
+    ]);
+    assert.equal(replies.length, 15);
+    assert.deepEqual(replies.filter((r) => r.id === null).map((r) => r.error.code), [-32700, -32600, -32600, -32600, -32600, -32600]);
+    assert.equal(replies.find((r) => r.id === 1).error.code, -32601);
+    for (let id = 2; id <= 8; id++) assert.equal(replies.find((r) => r.id === id).error.code, -32602);
+    assert.deepEqual(replies.find((r) => r.id === 9).result, {});
+    assert.deepEqual(calls, []);
+  });
+});
+
+test('MCP: reject invalid arguments before calling the API, especially ambiguous sync scope', async () => {
+  await withApp({}, async ({ env, calls }) => {
+    const invalid = [
+      ['sync', { course: 'math' }], ['sync', { courses: [] }], ['sync', { courses: 'math' }],
+      ['sync', { courses: [' '] }], ['sync', { courses: [1] }], ['sync', { wait: 'false' }],
+      ['get', { ids: [] }], ['get', { ids: ['bad'] }], ['get', { ids: Array(501).fill('1/file/10') }],
+      ['auto', {}], ['auto', { on: 'false' }], ['read', {}], ['read', { id: '1/file/10', max: 199 }],
+      ['find', { limit: 1.5 }], ['due', { days: 401 }], ['grep', { query: '  ' }], ['news', { since: '2026-02-30' }],
+    ];
+    const replies = await mcp(env, invalid.map(([name, args], id) => toolCall(id, name, args)));
+    assert.equal(replies.length, invalid.length);
+    for (const reply of replies) assert.equal(reply.result.isError, true, JSON.stringify(invalid[reply.id]));
+    assert.deepEqual(calls, []);
   });
 });
 

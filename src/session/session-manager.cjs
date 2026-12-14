@@ -96,6 +96,26 @@ async function retryOnExpiry(run, reauthenticate) {
   }
 }
 
+async function prefix(response) {
+  if (!response.body?.getReader) return String(await response.text()).slice(0, BODY_LIMIT);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let remaining = BODY_LIMIT;
+  let text = '';
+  try {
+    while (remaining > 0) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value.subarray(0, remaining), { stream: true });
+      remaining -= value.length;
+    }
+    return text + decoder.decode();
+  } finally {
+    // A cloned stream can wait for its other reader before cancellation settles.
+    void reader.cancel().catch(() => {});
+  }
+}
+
 function createSessionManager(deps) {
   const {
     createHiddenWindow, fetchFn, getCredentials,
@@ -189,7 +209,7 @@ function createSessionManager(deps) {
   async function readProbe(site) {
     try {
       const response = await fetchFn(SITES[site].partition, probeUrl(site), { credentials: 'include', redirect: 'follow' });
-      const body = String(await response.text()).slice(0, BODY_LIMIT);
+      const body = await prefix(response);
       return { ok: response.ok, status: response.status, url: response.url, contentType: response.headers?.get?.('content-type') || '', body };
     } catch (error) {
       return { error: error?.message || 'Request failed' };
@@ -534,7 +554,7 @@ function createSessionManager(deps) {
     // Only HTML is inspected, through a copy, so file downloads stream untouched. Only a site's own sign-in
     // markers count: course content can carry a password form of its own.
     if (!expired && isHtml(response.headers?.get?.('content-type'))) {
-      expired = looksLikeSignInContent(site, String(await response.clone().text()).slice(0, BODY_LIMIT));
+      expired = looksLikeSignInContent(site, await prefix(response.clone()));
     }
     if (!expired) return response;
     record(site, 'signed-out');
