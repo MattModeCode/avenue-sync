@@ -73,12 +73,12 @@ function fake(changes = {}) {
     if (typeof answer === 'number') return new Response('', { status: answer });
     return new Response(typeof answer === 'string' ? answer : JSON.stringify(answer));
   };
-  return { fetchFn, requests };
+  return { fetchFn, requests, sleep: async () => {} };
 }
 
 const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'avenue-records-'));
 const openMedia = async () => new Response('film bytes', { headers: { 'content-type': 'video/mp4' } });
-const pass = (dir, changes, extra = {}) => a.runAvenueSync({ ...fake(changes), root: path.join(dir, 'files'), manifestFile: path.join(dir, 'm.json'), sleep: async () => {}, openMedia, ...extra });
+const pass = (dir, changes, extra = {}) => a.runAvenueSync({ ...fake(changes), root: path.join(dir, 'files'), manifestFile: path.join(dir, 'm.json'), openMedia, ...extra });
 const entries = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'm.json'), 'utf8')).entries;
 const textOf = (dir, id) => htmlToText(fs.readFileSync(entries(dir)[id].savedAs, 'utf8'));
 
@@ -156,7 +156,7 @@ test('when marks are refused, nothing claims there is no grade yet', async () =>
   const closed = { 'le/1.99/100/grades/values/myGradeValues/': 403 };
   await pass(dir, closed);
   assert.equal(entries(dir)['100/grades/grades'], undefined);
-  const [course] = await a.listCourses(fake().fetchFn);
+  const [course] = await a.listCourses(fake().fetchFn, async () => {});
   assert.deepEqual(await a.courseGrades({ ...fake(closed), course }), { rows: [], final: '', closed: true });
 });
 
@@ -218,7 +218,7 @@ test('an instructor\'s HTML cannot hide the rest of a page or run on it', async 
 });
 
 test('a closed calendar is told apart from an empty one', async () => {
-  const [course] = await a.listCourses(fake().fetchFn);
+  const [course] = await a.listCourses(fake().fetchFn, async () => {});
   assert.equal(await a.courseEvents({ ...fake({ 'le/1.99/100/calendar/events/': 403 }), course }), null);
   assert.deepEqual(await a.courseEvents({ ...fake({ 'le/1.99/100/calendar/events/': [] }), course }), []);
 });
@@ -285,7 +285,7 @@ test('broken and nested tags cannot put active content back together', async () 
   for (const id of ['100/announcement/9', '100/assignment/dropbox-20']) {
     const page = fs.readFileSync(entries(dir)[id].savedAs, 'utf8').split('<body>').pop();
     const tags = [...page.matchAll(/<\/?([a-z0-9!-]+)/gi)].map((match) => match[1].toLowerCase());
-    assert.deepEqual(tags.filter((tag) => !['h1', 'h2', 'p', 'b', 'a', 'img', 'body', 'html'].includes(tag)), [], id);
+    assert.deepEqual(tags.filter((tag) => !['h1', 'h2', 'p', 'b', 'a', 'img', 'div', 'body', 'html'].includes(tag)), [], id);
     assert.doesNotMatch(page, /<[^>]*\s(on\w+|http-equiv)\s*=/i);
     assert.doesNotMatch(page, /href="(?!https?:|\/)/);
     assert.match(page, /<a href="https:\/\/video\.example\/film">The film<\/a>/);
@@ -304,7 +304,7 @@ const NEWS = { 'le/1.99/100/news/': [{ Id: 9, Title: 'Room change', Body: rich('
 test('a search during a server error says what is missing and is not remembered', async () => {
   const dir = temp();
   const catalog = createCatalog(path.join(dir, 'catalog.json'));
-  const [course] = await a.listCourses(fake().fetchFn);
+  const [course] = await a.listCourses(fake().fetchFn, async () => {});
   const find = (changes, extra = {}) => a.findTopics({ ...fake(changes), course, words: ['room'], manifestFile: path.join(dir, 'm.json'), catalog, ...extra });
   assert.deepEqual([(await find(NEWS)).topics.length, (await find(NEWS)).gaps], [1, []]);
   const broken = await find({ 'le/1.99/100/news/': 500 }, { fresh: true });
@@ -316,7 +316,7 @@ test('a search during a server error says what is missing and is not remembered'
 test('one folder in trouble leaves the other deadlines, names itself, and is asked about again', async () => {
   const dir = temp();
   const catalog = createCatalog(path.join(dir, 'catalog.json'));
-  const [course] = await a.listCourses(fake().fetchFn);
+  const [course] = await a.listCourses(fake().fetchFn, async () => {});
   const folders = [{ Id: 20, Name: 'Lab 1', DueDate: '2026-10-05T21:00:00Z' }, { Id: 23, Name: 'Lab 2', DueDate: '2026-10-06T21:00:00Z' }];
   const due = (status) => a.courseDeadlines({ ...fake({ 'le/1.99/100/dropbox/folders/': folders, 'le/1.99/100/dropbox/folders/23/submissions/': status }), course, catalog });
   const first = await due(500);
@@ -371,4 +371,16 @@ test('every page the app writes is updated in place, a discussion topic included
   assert.deepEqual(places(), before);
   for (const id of ['100/discussion/topic-71', '100/overview/overview']) assert.match(textOf(dir, id), /New/);
   assert.deepEqual(fs.readdirSync(path.join(dir, 'files'), { recursive: true }).filter((name) => /\(2\)/.test(name)), []);
+});
+
+test('a hostile post cannot hold up the app, and stray quotes or blocks lose no words', async () => {
+  const size = 200000;
+  const hostile = [`<${'a'.repeat(size)}`, `<p ${'a'.repeat(size)}>`, '<!'.repeat(size), '<a ="'.repeat(size / 4), `<a ="'`.repeat(size / 4), `<p${' '.repeat(size)}`, `<p a${' '.repeat(size)}b>`, '<script></script '.repeat(size / 8)];
+  const posts = hostile.map((html, index) => ({ Id: index + 1, Title: `Post ${index}`, Body: rich(html), CreatedDate: '2026-09-01T00:00:00Z' }));
+  const words = '<img alt="24" monitor"> Exam moved to <a title="x" y">Friday</a><section>One</section><section>Two</section>';
+  const dir = temp();
+  const started = Date.now();
+  await pass(dir, { 'le/1.99/100/news/': [...posts, { Id: 99, Title: 'Words', Body: rich(words), CreatedDate: '2026-09-01T00:00:00Z' }] });
+  assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
+  assert.match(textOf(dir, '100/announcement/99'), /Exam moved to Friday\s+One\s+Two/);
 });

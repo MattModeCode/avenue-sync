@@ -25,8 +25,12 @@ const REFUSED_QUERY = [
 // Decoded until it stops changing, so %2564elete cannot hide a word from the rules. Only plain characters matter to
 // them, and one escape that means nothing must not leave the rest undecoded.
 function decoded(text) {
-  const next = text.replace(/%([0-7][0-9a-f])/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-  return next === text ? text : decoded(next);
+  let current = text;
+  for (;;) {
+    const next = current.replace(/%([0-7][0-9a-f])/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    if (next === current) return current;
+    current = next;
+  }
 }
 
 // The reason an address may not be read, or '' when it may.
@@ -34,6 +38,7 @@ function refusal(value) {
   let url;
   try { url = new URL(value, ORIGIN); } catch { return 'that is not an address'; }
   if (url.origin !== ORIGIN || url.username || url.password) return 'only avenue.cllmcmaster.ca can be read';
+  if (url.pathname.length > MAX_URL) return 'that is not an address';
   const path = decoded(url.pathname).toLowerCase().replace(/\/{2,}/g, '/');
   if (/\\|\/\.\.?(\/|$)|[\u0000-\u001f]/.test(path)) return 'that is not an address';
   if (!AREAS.some((area) => area.test(path))) return 'only /d2l/ and /content/ can be read';

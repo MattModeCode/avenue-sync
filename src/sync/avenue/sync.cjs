@@ -166,19 +166,19 @@ async function saveManifest(file, manifest) {
 const AVENUE_ORIGIN = 'https://avenue.cllmcmaster.ca';
 const CONCURRENCY = 3;
 
-function newCrawler(fetchFn, settings) {
+function newCrawler(fetchFn, settings, sleep) {
   const http = {
     get: async (url) => {
       const response = await fetchFn(url);
       return { status: response.status, body: await response.text() };
     },
   };
-  return new core.D2LCrawler(new core.D2LClient(http), { kinds: settings.kinds });
+  return new core.D2LCrawler(new core.D2LClient(http, { sleep }), { kinds: settings.kinds });
 }
 
 // The enrolled courses that are still active, each tagged with a folder name that is unique among them.
-async function listCourses(fetchFn) {
-  const crawler = newCrawler(fetchFn, core.DEFAULT_SETTINGS);
+async function listCourses(fetchFn, sleep) {
+  const crawler = newCrawler(fetchFn, core.DEFAULT_SETTINGS, sleep);
   const seen = new Set();
   return (await crawler.listCourses()).filter((course) => course.isActive).map((course) => {
     let folder = core.courseFolderName(course);
@@ -211,12 +211,12 @@ const isServerError = (skip) => skip.reason === 'server-error';
 // What a course holds, from the catalog while it is fresh, otherwise crawled from Avenue (and remembered).
 // `gaps` names the parts Avenue had an error for. Such a list is never remembered: it would pass for the whole course.
 // `ensure` runs only when Avenue is actually needed, so a cached answer works with no sign-in at all.
-async function courseCatalog({ fetchFn, course, catalog = null, ensure = async () => {}, kinds, fresh = false, now = () => new Date() }) {
+async function courseCatalog({ fetchFn, course, catalog = null, ensure = async () => {}, kinds, fresh = false, now = () => new Date(), sleep }) {
   const wanted = kinds || core.DEFAULT_SETTINGS.kinds;
   const cached = await catalog?.get(course.orgUnitId);
   if (cached && !fresh && cached.kinds === catalogs.kindsKey(wanted) && catalogs.isFresh(cached.fetchedAt, now().getTime())) return { ...cached, gaps: [] };
   await ensure();
-  const outcome = await newCrawler(fetchFn, { ...core.DEFAULT_SETTINGS, kinds: wanted }).crawlCourse(course);
+  const outcome = await newCrawler(fetchFn, { ...core.DEFAULT_SETTINGS, kinds: wanted }, sleep).crawlCourse(course);
   const entry = {
     code: course.code, kinds: catalogs.kindsKey(wanted), fetchedAt: now().toISOString(),
     records: catalogs.toRecords(outcome.topics, core.keyOf), skipped: core.countSkips({ [course.orgUnitId]: outcome.skips }),
@@ -244,11 +244,11 @@ async function findTopics({ course, words = [], manifestFile, ...rest }) {
 }
 
 // Deadlines only: a lighter crawl than a whole course, remembered for as long as the catalog is fresh.
-async function courseDeadlines({ fetchFn, course, catalog = null, ensure = async () => {}, kinds, fresh = false, now = () => new Date() }) {
+async function courseDeadlines({ fetchFn, course, catalog = null, ensure = async () => {}, kinds, fresh = false, now = () => new Date(), sleep }) {
   const cached = await catalog?.get(course.orgUnitId);
   if (cached?.deadlines && !fresh && catalogs.isFresh(cached.deadlinesAt, now().getTime())) return { deadlines: cached.deadlines, gaps: [] };
   await ensure();
-  const { deadlines, skips } = await newCrawler(fetchFn, { ...core.DEFAULT_SETTINGS, kinds: kinds || core.DEFAULT_SETTINGS.kinds }).crawlDeadlines(course);
+  const { deadlines, skips } = await newCrawler(fetchFn, { ...core.DEFAULT_SETTINGS, kinds: kinds || core.DEFAULT_SETTINGS.kinds }, sleep).crawlDeadlines(course);
   const gaps = skips.filter(isServerError).map((skip) => skip.detail);
   if (!gaps.length) await remember(catalog, course.orgUnitId, { code: course.code, deadlines, deadlinesAt: now().toISOString() });
   return { deadlines, gaps };
@@ -289,11 +289,11 @@ async function runAvenueSync(deps) {
     openMedia = async () => { throw new Error('This video can only be downloaded by the app.'); }, verifyLegacy = true, only = null, index = null, onCourses = () => {}, catalog = null,
   } = deps;
   const settings = { ...core.DEFAULT_SETTINGS, ...overrides, concurrency: CONCURRENCY };
-  const crawler = newCrawler(fetchFn, settings);
+  const crawler = newCrawler(fetchFn, settings, sleep);
   let manifest = await loadManifest(manifestFile);
 
   setProgress({ phase: 'crawling', done: 0, total: 0 });
-  const all = await listCourses(fetchFn);
+  const all = await listCourses(fetchFn, sleep);
   onCourses(all);
   const wantedIds = only ? new Set([...only].map((id) => id.split('/')[0])) : null;
   const courses = all.filter((course) => (wantedIds ? wantedIds.has(course.orgUnitId) : pick(course)?.enabled));
