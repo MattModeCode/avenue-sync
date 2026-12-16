@@ -216,7 +216,7 @@ async function courseCatalog({ fetchFn, course, catalog = null, ensure = async (
   const entry = {
     code: course.code, kinds: catalogs.kindsKey(wanted), fetchedAt: now().toISOString(),
     records: catalogs.toRecords(outcome.topics, core.keyOf), skipped: core.countSkips({ [course.orgUnitId]: outcome.skips }),
-    deadlines: outcome.deadlines, deadlinesAt: now().toISOString(),
+    ...(outcome.skips.some((skip) => skip.reason === 'server-error') ? {} : { deadlines: outcome.deadlines, deadlinesAt: now().toISOString() }),
   };
   await remember(catalog, course.orgUnitId, entry);
   return entry;
@@ -254,6 +254,8 @@ async function courseGrades({ fetchFn, course }) {
 }
 const courseEvents = ({ fetchFn, course }) => newCrawler(fetchFn, core.DEFAULT_SETTINGS).readEvents(course);
 
+const named = (list) => list.map((skip) => `${skip.detail}${skip.count > 1 ? ` (${skip.count})` : ''}`).join(', ');
+
 // One pass: crawl the wanted courses, plan against the ledger, download what is new.
 // `pick(course)` -> { enabled, destination } or null; `only` is a set of topic ids (from findTopics) that limits
 // the pass to those items, and then only the courses they belong to are crawled.
@@ -281,20 +283,27 @@ async function runAvenueSync(deps) {
   const found = new Set();
   let unchanged = 0;
   let failed = 0;
+  const unread = new Set(); // courses with a part Avenue could not answer for, so an id not found there may still exist
   for (const course of courses) {
     let outcome;
     try { outcome = await crawler.crawlCourse(course); } catch (error) {
       // A course Avenue cannot answer for right now must not stop the others.
       if (error.expired) throw error;
       failed += 1;
+      unread.add(course.orgUnitId);
       log(`Avenue: ${course.code} could not be read: ${error.message}`, 'error');
       continue;
     }
     if (outcome.skips.length) skips[course.orgUnitId] = outcome.skips;
+    const troubled = outcome.skips.filter((skip) => skip.reason === 'server-error');
+    const closed = outcome.skips.filter((skip) => skip.reason !== 'server-error');
+    if (troubled.length) unread.add(course.orgUnitId);
     // The pass already walked the course, so the catalog is refreshed for free.
     await remember(catalog, course.orgUnitId, {
       code: course.code, kinds: catalogs.kindsKey(settings.kinds), fetchedAt: now().toISOString(), records: catalogs.toRecords(outcome.topics, core.keyOf),
-      skipped: core.countSkips({ [course.orgUnitId]: outcome.skips }), deadlines: outcome.deadlines, deadlinesAt: now().toISOString(),
+      skipped: core.countSkips({ [course.orgUnitId]: outcome.skips }),
+      // A list with a hole in it is not kept as the answer to what is due.
+      ...(troubled.length ? {} : { deadlines: outcome.deadlines, deadlinesAt: now().toISOString() }),
     });
     const plan = core.planCourse(course, outcome.topics, manifest, settings);
     unchanged += plan.unchanged;
@@ -325,7 +334,8 @@ async function runAvenueSync(deps) {
         work.push({ topic, path: entry.path, target: place(entry.path), course });
       }
     }
-    log(`Avenue: ${course.code} has ${outcome.topics.length} items.${outcome.skips.length ? ` Not open to your account: ${outcome.skips.map((skip) => `${skip.detail}${skip.count > 1 ? ` (${skip.count})` : ''}`).join(', ')}.` : ''}`);
+    log(`Avenue: ${course.code} has ${outcome.topics.length} items.${closed.length ? ` Not open to your account: ${named(closed)}.` : ''}`);
+    if (troubled.length) log(`Avenue: ${course.code} had an error on Avenue's side for ${named(troubled)}. The next pass asks again.`, 'error');
   }
 
   let done = 0;
@@ -346,8 +356,9 @@ async function runAvenueSync(deps) {
           // A video's address is short-lived and belongs to its player, so each attempt asks for a new one.
           : await downloadTo({ fetchFn: topic.kind === 'video' ? openMedia : fetchFn, url: topic.downloadUrl, file, temporary, sleep, root });
         const previous = manifest.entries[core.keyOf(topic)];
+        // A copy the student put elsewhere is never taken for the app's own page: the next change would overwrite it.
         const isOurs = core.isLive(topic.kind) && previous?.sha256 && await safeFile(root, previous.savedAs, previous.sha256);
-        const result = isOurs ? await replaceFile(root, temporary, previous.savedAs) : await publish(root, temporary, file, outcome, index);
+        const result = isOurs ? await replaceFile(root, temporary, previous.savedAs) : await publish(root, temporary, file, outcome, core.isLive(topic.kind) ? null : index);
         if (result.adopted) adopted += 1;
         else downloaded += 1;
         saved.push(result.savedAs);
@@ -372,7 +383,7 @@ async function runAvenueSync(deps) {
   // A targeted pass must not claim the whole course is synced, or a later full sync would trust it.
   if (!only && !failed) for (const course of courses) manifest = core.markCourseSynced(manifest, course.orgUnitId, finishedAt);
   await saveManifest(manifestFile, only || failed ? manifest : { ...manifest, lastSyncedAt: finishedAt });
-  const missing = only ? [...only].filter((id) => !found.has(id)) : [];
+  const missing = only ? [...only].filter((id) => !found.has(id) && !unread.has(id.split('/')[0])) : [];
   return { courses: courses.length, downloaded, adopted, unchanged, failed, skipped: core.countSkips(skips), saved: [...saved, ...have], have: have.length, missing, finishedAt };
 }
 

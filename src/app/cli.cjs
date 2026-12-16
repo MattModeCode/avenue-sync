@@ -154,7 +154,7 @@ const itemId = { type: 'string', pattern: ID_PATTERN.source };
 
 const OPERATIONS = {
   status: { about: 'Sign-in state, auto-sync setting and last sync time.', params: {}, run: () => call('GET', '/status') },
-  signin: { about: 'Sign in to Avenue again when status says signed-out. It may send an approval request to the student\'s phone, so use it only while they are there. Returns the number to enter, if there is one.', params: {}, run: () => call('POST', '/signin', undefined, LONG_MS) },
+  signin: { about: 'Sign in to Avenue again when status says signed-out. It may send an approval request to the student\'s phone, so use it only while they are there. Returns the number to enter, if there is one. After a failed try, and at night, it waits; the student can press Sign in in the app instead.', params: {}, run: () => call('POST', '/signin', undefined, LONG_MS) },
   courses: { about: 'The active Avenue courses, with downloaded file counts, sizes and folders.', params: {}, run: async () => (await call('GET', '/courses')).courses },
   find: {
     about: 'Search item titles, kinds and module paths on Avenue without downloading (all enabled courses unless course is given). Every word must match. Returns ids for read and get.',
@@ -292,12 +292,12 @@ const TEXT = {
   },
   read: (d) => `${d.title} (${d.id})\n${d.path}\n${d.offset}-${d.offset + d.text.length} of ${d.chars} chars${d.next === null ? ' (end)' : `, continue with --offset ${d.next}`}\n\n${d.text}${linkList(d.links)}`,
   page: (d) => `${d.title}\n${d.url}\n${d.offset}-${d.offset + d.text.length} of ${d.chars} chars${d.next === null ? ' (end)' : `, continue with --offset ${d.next}`}${d.complete ? '' : ' (the page was still loading)'}\n\n${d.text}${linkList(d.links)}`,
-  save: (d) => `${d.alreadyHad ? 'Already on disk' : 'Saved'}: ${d.path}`,
+  save: (d) => `${d.alreadyHad ? 'Already on disk' : 'Saved'}: ${d.path}${d.complete === false ? '\nThe page was still loading, so this copy may be missing parts.' : ''}`,
   grep: (d) => `${d.hits.length ? d.hits.map((h) => `${h.id} [${h.course}] ${h.title}: ${h.snippet}`).join('\n') : 'No matches.'}\nSearched ${d.searched} files${d.skipped ? `, ${d.skipped} not searched (changed, unreadable or out of time)` : ''}.${d.unverified ? ' ' + d.unverified + ' older items need verification. Use read on an item or ask before syncing.' : ''}`,
   due: (d) => (d.items.length ? d.items.map((i) => `${when2(i.dueAt)}  ${i.course}  ${i.title}`).join('\n') : `Nothing due in the next ${d.days} days.`),
   news: (d) => (d.items.length ? `${d.items.map((i) => `${day(i.date)} ${i.id} [${i.course}] ${i.title}`).join('\n')}${d.more ? `\n+${d.more} more` : ''}` : 'No announcements.'),
   grades: (d) => d.courses.map((c) => `${c.course}${c.final ? `, final grade ${c.final}` : ''}\n${c.items.length ? c.items.map(gradeLine).join('\n') : c.closed ? 'This course does not show grades.' : 'No grade items.'}`).join('\n\n'),
-  calendar: (d) => (d.items.length ? d.items.map((e) => `${e.isAllDay ? day(e.startsAt) : when2(e.startsAt)}  ${e.course}  ${e.title}${e.location ? ` (${e.location})` : ''}${e.description ? `: ${e.description.replace(/\s*\n\s*/g, ' ')}` : ''}`).join('\n') : 'Nothing on the calendar.'),
+  calendar: (d) => (d.items.length ? d.items.map((e) => `${e.isAllDay ? day(e.startsAt) : when2(e.startsAt)}  ${e.course}  ${e.title}${e.location ? ` (${e.location})` : ''}${e.description ? `: ${e.description.replace(/\s*\n\s*/g, ' ')}` : ''}`).join('\n') : 'Nothing on the calendar.') + (d.closed?.length ? `\nCalendar not open to your account: ${d.closed.join(', ')}.` : ''),
   get: (d) => `Downloaded ${d.downloaded}, already on disk ${(d.adopted || 0) + (d.alreadyHad || 0)}${d.failed ? `, failed ${d.failed}` : ''}${d.missing?.length ? `, not found ${d.missing.length} (${d.missing.join(', ')})` : ''}.${d.saved.length ? `\n${d.saved.join('\n')}` : ''}`,
   files: (rows) => (rows.length ? pad(rows.map((f) => [f.course, f.kind, f.title, f.path])) : 'No files yet.'),
   log: (events) => events.slice(-30).map((e) => `${new Date(e.time).toLocaleTimeString()}  ${e.message}`).join('\n'),

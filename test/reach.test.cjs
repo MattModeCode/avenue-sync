@@ -33,3 +33,9 @@ test('only Avenue itself is in reach', () => {
   assert.throws(() => checkAddress(''), /Give an Avenue address/);
   assert.throws(() => checkAddress('/d2l/logout'), /signs you in or out/);
 });
+
+test('spelling an address differently does not get it past the rules', () => {
+  for (const address of ['/d2l/common/dialogs/quickLink/quickLink.d2l?Type=LTI', '/d2l/common/dialogs/quickLink/quickLink.d2l?type=a&type=lti',
+    '/d2l//lms/quizzing/user/quiz_take.d2l', '/d2l/lms/discussions/post_delete.d2l', '/d2l/lms/group/group_enroll.d2l']) assert.notEqual(refusal(address), '', address);
+  assert.equal(refusal('/d2l/api/lp/1.63/enrollments/myenrollments/'), '');
+});

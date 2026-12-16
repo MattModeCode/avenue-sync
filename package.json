@@ -12,7 +12,7 @@
     "start": "electron .",
     "test": "node --test test/*.test.cjs",
     "build:core": "node scripts/build-core.cjs",
-    "test:electron": "electron . --smoke-test",
+    "test:electron": "electron . --smoke-test && electron test/page-window.electron.cjs",
     "dist": "electron-builder --publish never"
   },
   "repository": {

@@ -101,8 +101,10 @@ function createPages({ fetchAvenue, fetchMedia, reader, store, scratch, now = Da
   async function page({ url, offset = 0, maxChars = 8000, fresh = false }) {
     const address = checkAddress(url);
     kept = new Map([...kept].filter(([, entry]) => now() - entry.at < KEEP_MS).slice(-KEEP_PAGES));
-    if (fresh || !kept.has(address)) kept.set(address, { at: now(), value: await load(address) });
-    const { text, links, ...rest } = kept.get(address).value;
+    const value = (!fresh && kept.get(address)?.value) || await load(address);
+    // A page caught while loading is answered once, so asking again looks again. Later pieces still need its text.
+    if (value.complete || value.kind !== 'page' || extractor.slice(value.text, offset, maxChars).next !== null) kept.set(address, { at: now(), value });
+    const { text, links, ...rest } = value;
     return { ...rest, ...extractor.slice(text, offset, maxChars), links: offset === 0 ? links : [] };
   }
 
@@ -115,8 +117,8 @@ function createPages({ fetchAvenue, fetchMedia, reader, store, scratch, now = Da
     if (isPage(type) && !new URL(opened.url).pathname.startsWith('/content/')) {
       await response.body?.cancel().catch(() => {});
       const seen = await reader.read(opened.url, (next) => !refusal(next));
-      const body = `${seen.title}\n${seen.url}\n\n${seen.text}\n\nLinks\n${seen.links.map((link) => `${link.text || '(no text)'}: ${link.url}`).join('\n')}\n`;
-      return store({ course, name: `${seen.title || 'Avenue page'}.txt`, body });
+      const body = `${seen.title}\n${seen.url}\n${seen.complete ? '' : 'This page was still loading when it was saved.\n'}\n${seen.text}\n\nLinks\n${seen.links.map((link) => `${link.text || '(no text)'}: ${link.url}`).join('\n')}\n`;
+      return { ...(await store({ course, name: `${seen.title || 'Avenue page'}.txt`, body })), complete: seen.complete };
     }
     const name = type === 'application/json' ? `${new URL(address).pathname.split('/').filter(Boolean).slice(-3).join(' ')}.json` : fileName(response, opened.url);
     return store({ course, name, body: response });
@@ -124,7 +126,11 @@ function createPages({ fetchAvenue, fetchMedia, reader, store, scratch, now = Da
 
   // The bytes of the video on this topic's page.
   async function openMedia(url) {
-    const seen = await reader.read(checkAddress(url), (next) => !refusal(next), (found) => Boolean(mediaOn(found)));
+    // Asked for as a plain page first: that is where an ended session shows, and where it is signed in again.
+    const opened = await open(checkAddress(url));
+    if (opened.leadsTo) throw new Error(`The video's page leads to ${opened.leadsTo}`);
+    await opened.response.body?.cancel().catch(() => {});
+    const seen = await reader.read(opened.url, (next) => !refusal(next), (found) => Boolean(mediaOn(found)));
     const address = mediaOn(seen);
     if (!address) throw new Error('Avenue showed no player for this video');
     return fetchMedia(address, { mayFollow: isMediaAddress });

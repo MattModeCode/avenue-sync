@@ -801,11 +801,12 @@ function objects(raw) {
   return Array.isArray(raw) ? list(raw) : list(dict(raw)["Objects"] ?? dict(raw)["Items"]);
 }
 var escape = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+var fragment = (html) => html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<(script|style|title|textarea|template)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, "").replace(/<\/?(?:meta|base|link|html|head|body|plaintext|xmp|noscript)\b[^>]*>/gi, "").trim();
 function rich(value) {
   const outer = dict(value);
   if (outer["IsDisplayed"] === false) return "";
   const inner = isRecord2(outer["Text"]) ? outer["Text"] : outer;
-  const html = text(inner["Html"]);
+  const html = fragment(text(inner["Html"]));
   if (html !== "") return html;
   return text(inner["Text"]) === "" ? "" : `<p>${escape(text(inner["Text"])).replace(/\r?\n/g, "<br>")}</p>`;
 }
@@ -836,7 +837,7 @@ var section = (heading, body) => body === "" ? "" : `<h2>${escape(heading)}</h2>
 ${body}
 `;
 var facts = (rows) => rows.filter(([, value]) => value !== null && value !== "").map(([name, value]) => `<p><b>${escape(name)}:</b> ${escape(value ?? "")}</p>`).join("\n");
-var anchor = (label, url) => `<a href="${escape(url)}">${escape(label === "" ? url : label)}</a>`;
+var anchor = (label, url) => !/^(https?:\/)?\//i.test(url) ? escape(`${label} ${url}`.trim()) : `<a href="${escape(url)}">${escape(label === "" ? url : label)}</a>`;
 var bullets = (items) => items.length === 0 ? "" : `<ul>
 ${items.map((item) => `<li>${item}</li>`).join("\n")}
 </ul>`;
@@ -848,7 +849,7 @@ var STYLE = "body{font:15px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem
 function page(source, draft) {
   const origin = source.origin ?? AVENUE_ORIGIN;
   const html = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><base href="${origin}/"><title>${escape(draft.title)}</title><style>${STYLE}</style></head>
+<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; form-action 'none'"><base href="${origin}/"><title>${escape(draft.title)}</title><style>${STYLE}</style></head>
 <body>
 <h1>${escape(draft.title)}</h1>
 <p>${escape(source.courseName)}. ${anchor("Open on Avenue", `${origin}${draft.address}`)}</p>
@@ -1098,7 +1099,7 @@ function parseEvents(raw, orgUnitId) {
     endsAt: text(event["EndDateTime"] ?? event["EndDay"]) || null,
     isAllDay: event["IsAllDayEvent"] === true,
     location: text(event["LocationName"]),
-    description: typeof event["Description"] === "string" ? event["Description"].trim() : rich(event["Description"]),
+    description: typeof event["Description"] === "string" ? fragment(event["Description"]) : rich(event["Description"]),
     url: text(dict(event["AssociatedEntity"])["Link"]) || text(event["CalendarEventViewUrl"])
   })).sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.id.localeCompare(b.id));
 }
@@ -1188,13 +1189,21 @@ var D2LCrawler = class {
     const orgUnitId = course.orgUnitId;
     const ledger = new SkipLedger();
     const topics = [];
-    topics.push(...await this.#crawlContent(orgUnitId, ledger));
-    topics.push(...await this.#crawlAnnouncements(orgUnitId, ledger));
+    await this.#crawlContent(orgUnitId, ledger, topics);
+    await this.#guard(ledger, "announcements", async () => {
+      topics.push(...await this.#crawlAnnouncements(orgUnitId, ledger));
+    });
     const deadlines = [];
     const ignored = [];
-    topics.push(...await this.#crawlAssignments(course, ledger, deadlines, ignored, true));
-    deadlines.push(...await this.#crawlDueDates(orgUnitId, ledger, ignored));
-    topics.push(...await this.#crawlDiscussions(course, ledger));
+    await this.#guard(ledger, "assignments", async () => {
+      await this.#crawlAssignments(course, ledger, deadlines, ignored, topics);
+    });
+    await this.#guard(ledger, "due dates", async () => {
+      deadlines.push(...await this.#crawlDueDates(orgUnitId, ledger, ignored));
+    });
+    await this.#guard(ledger, "discussions", async () => {
+      await this.#crawlDiscussions(course, ledger, topics);
+    });
     topics.push(...await this.#crawlRecords(course, ledger));
     return {
       topics: topics.filter((topic) => this.#wants(topic.kind)),
@@ -1212,9 +1221,18 @@ var D2LCrawler = class {
     const ledger = new SkipLedger();
     const deadlines = [];
     const ignored = [];
-    await this.#crawlAssignments(course, ledger, deadlines, ignored, false);
+    await this.#crawlAssignments(course, ledger, deadlines, ignored, null);
     deadlines.push(...await this.#crawlDueDates(orgUnitId, ledger, ignored));
     return { topics: [], skips: ledger.entries, deadlines: deadlines.map((item) => this.#withUrl(item)), ignored };
+  }
+  /** One part of a course. Avenue failing on it is noted and costs only that part; what was found before stays. */
+  async #guard(ledger, detail, read) {
+    try {
+      await read();
+    } catch (error) {
+      if (!(error instanceof Error) || !/failed with (429|5\d\d)/.test(error.message)) throw error;
+      ledger.note("server-error", detail);
+    }
   }
   #source(course) {
     return { orgUnitId: course.orgUnitId, courseName: course.name, ...this.#origin === void 0 ? {} : { origin: this.#origin } };
@@ -1240,8 +1258,10 @@ var D2LCrawler = class {
   async readGrades(course) {
     return this.#gradeBook(course.orgUnitId, new SkipLedger());
   }
+  /** Null when the course keeps its calendar closed, which is not the same as an empty one. */
   async readEvents(course) {
-    return parseEvents(await this.#list("courseEvents", { orgUnitId: course.orgUnitId }, new SkipLedger()), course.orgUnitId);
+    const raw = await this.#optional(() => this.#client.fetchList("courseEvents", { orgUnitId: course.orgUnitId }));
+    return raw === UNAVAILABLE ? null : parseEvents(raw, course.orgUnitId);
   }
   /** Grades, quizzes, surveys, checklists, the calendar and the outline: one page each, written from D2L's data. */
   async #crawlRecords(course, ledger) {
@@ -1249,13 +1269,7 @@ var D2LCrawler = class {
     const source = this.#source(course);
     const found = [];
     const write = async (kind, make) => {
-      if (!this.#wants(kind)) return;
-      try {
-        await make();
-      } catch (error) {
-        if (!(error instanceof Error) || !/failed with (429|5\d\d)/.test(error.message)) throw error;
-        ledger.note("server-error", kind);
-      }
+      if (this.#wants(kind)) await this.#guard(ledger, kind, make);
     };
     await write("grades", async () => {
       const book = await this.#gradeBook(orgUnitId, ledger);
@@ -1301,17 +1315,15 @@ var D2LCrawler = class {
   async listTopics(course) {
     return (await this.crawlCourse(course)).topics;
   }
-  async #crawlContent(orgUnitId, ledger) {
+  async #crawlContent(orgUnitId, ledger, topics) {
     const root = await this.#client.fetch("contentRoot", { orgUnitId });
     if (root === UNAVAILABLE) {
       ledger.note("capability-unavailable", "contentRoot");
-      return [];
+      return;
     }
-    const topics = [];
     for (const module2 of parseRootModules(root, ledger)) {
       await this.#walk(orgUnitId, [module2], [], topics, 0, ledger);
     }
-    return topics;
   }
   async #walk(orgUnitId, items, modulePath, sink, depth, ledger) {
     for (const item of items) {
@@ -1324,22 +1336,14 @@ var D2LCrawler = class {
         ledger.note("depth-limit", `module ${item.id}`);
         continue;
       }
-      const structure = await this.#client.fetch("moduleStructure", {
-        orgUnitId,
-        moduleId: item.id
+      await this.#guard(ledger, `module ${item.title}`, async () => {
+        const structure = await this.#client.fetch("moduleStructure", { orgUnitId, moduleId: item.id });
+        if (structure === UNAVAILABLE) {
+          ledger.note("module-unreadable", `module ${item.id}`);
+          return;
+        }
+        await this.#walk(orgUnitId, parseStructure(structure, ledger), [...modulePath, item.title], sink, depth + 1, ledger);
       });
-      if (structure === UNAVAILABLE) {
-        ledger.note("module-unreadable", `module ${item.id}`);
-        continue;
-      }
-      await this.#walk(
-        orgUnitId,
-        parseStructure(structure, ledger),
-        [...modulePath, item.title],
-        sink,
-        depth + 1,
-        ledger
-      );
     }
   }
   async #crawlAnnouncements(orgUnitId, ledger) {
@@ -1350,29 +1354,28 @@ var D2LCrawler = class {
     }
     return parseAnnouncements(news, orgUnitId, this.#origin);
   }
-  async #crawlAssignments(course, ledger, deadlines, ignored, withTopics) {
+  async #crawlAssignments(course, ledger, deadlines, ignored, topics) {
     const { orgUnitId } = course;
     const raw = await this.#client.fetch("dropboxFolders", { orgUnitId });
     if (raw === UNAVAILABLE) {
       ledger.note("capability-unavailable", "dropboxFolders");
-      return [];
+      return;
     }
-    const topics = [];
     let teams = null;
     const details = new Map(objects(raw).map((folder) => [String(folder["Id"]), folder]));
-    for (const folder of parseAssignmentFolders(raw, orgUnitId, this.#origin)) {
-      if (withTopics) topics.push(...folder.attachments);
+    const read = async (folder) => {
+      topics?.push(...folder.attachments);
       const submissions = await this.#client.fetch("dropboxSubmissions", {
         orgUnitId,
         folderId: folder.id
       });
       const groupSet = String(details.get(folder.id)?.["GroupTypeId"] ?? "");
       if (submissions === UNAVAILABLE && groupSet !== "" && teams === null) {
-        const listed = await this.#optional(() => this.#client.fetchPage(foldersPage(orgUnitId)), /failed with [45]\d\d/);
+        const listed = await this.#optional(() => this.#client.fetchPage(foldersPage(orgUnitId)));
         teams = listed === UNAVAILABLE ? /* @__PURE__ */ new Map() : parseTeams(listed, raw);
       }
-      const groupId = teams?.get(groupSet) ?? "0";
-      const page2 = submissions === UNAVAILABLE ? await this.#optional(() => this.#client.fetchPage(historyAddress(orgUnitId, folder.id, groupId)), /failed with [45]\d\d/) : UNAVAILABLE;
+      const groupId = groupSet === "" ? "0" : teams?.get(groupSet) ?? null;
+      const page2 = submissions === UNAVAILABLE && groupId !== null ? await this.#optional(() => this.#client.fetchPage(historyAddress(orgUnitId, folder.id, groupId))) : UNAVAILABLE;
       const history = typeof page2 === "string" ? parseHistoryFiles(page2, orgUnitId, folder.id, folder.name, this.#origin) : [];
       if (submissions === UNAVAILABLE && page2 === UNAVAILABLE) {
         ledger.note("capability-unavailable", `dropboxSubmissions folder ${folder.id}`);
@@ -1389,26 +1392,29 @@ var D2LCrawler = class {
       } else {
         ignored.push(`${folder.name} (assignment folder with no due date)`);
       }
-      if (!withTopics) continue;
+      if (topics === null) return;
       if (submissions !== UNAVAILABLE) topics.push(...parseSubmissions(submissions, orgUnitId, folder.id, folder.name, this.#origin));
       topics.push(...history.map((item) => item.topic));
       const record = assignmentTopic(
         this.#source(course),
         details.get(folder.id) ?? {},
         submissions === UNAVAILABLE ? null : submissions,
-        groupId,
+        groupId ?? "0",
         history.map((item) => ({ name: item.topic.title, url: item.topic.downloadUrl ?? "", submittedAt: item.submittedAt }))
       );
       if (record !== null) topics.push(record);
+    };
+    for (const folder of parseAssignmentFolders(raw, orgUnitId, this.#origin)) {
+      if (topics === null) await read(folder);
+      else await this.#guard(ledger, `assignment ${folder.name}`, () => read(folder));
     }
-    return topics;
   }
   /** A route a course may not offer: any 4xx means "not here", while a lapsed session still throws. */
-  async #optional(ask, tolerated = /failed with 4(?!29)\d\d/) {
+  async #optional(ask) {
     try {
       return await ask();
     } catch (error) {
-      if (error instanceof Error && tolerated.test(error.message)) return UNAVAILABLE;
+      if (error instanceof Error && /failed with 4(?!29)\d\d/.test(error.message)) return UNAVAILABLE;
       throw error;
     }
   }
@@ -1432,14 +1438,13 @@ var D2LCrawler = class {
     }
     return found;
   }
-  async #crawlDiscussions(course, ledger) {
+  async #crawlDiscussions(course, ledger, topics) {
     const { orgUnitId } = course;
     const raw = await this.#client.fetch("discussionForums", { orgUnitId });
     if (raw === UNAVAILABLE) {
       ledger.note("capability-unavailable", "discussionForums");
-      return [];
+      return;
     }
-    const topics = [];
     const forums = new Map(objects(raw).map((forum) => [String(forum["ForumId"] ?? forum["Id"]), forum]));
     for (const forum of parseForums(raw)) {
       const rawTopics = await this.#client.fetch("discussionTopics", {
@@ -1466,7 +1471,6 @@ var D2LCrawler = class {
         topics.push(...parsePosts(posts, orgUnitId, forum.name, discussion.name));
       }
     }
-    return topics;
   }
 };
 
