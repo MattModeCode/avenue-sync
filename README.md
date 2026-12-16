@@ -15,7 +15,7 @@
 2. **Choose your courses.** On **Overview**, refresh the list and switch off any courses you want to leave out of regular syncs. Choose **Sync now** for a local copy, or fetch individual files through an assistant.
 3. **Choose what stays current.** In **Sync settings**, pick a folder and content types. Automatic sync starts a download immediately when enabled. It’s off by default.
 
-The app lives in the menu bar on macOS and the system tray on Windows. Reopen it from **Settings** there. **Open folder** takes you to your downloads, initially `Documents/Avenue`.
+The app lives in the menu bar on macOS and the system tray on Windows. Clicking the app again opens its window, as does **Settings** there. Opening at login stays silent. **Open folder** takes you to your downloads, initially `Documents/Avenue`.
 
 <details>
 <summary>Which installer should I use?</summary>
