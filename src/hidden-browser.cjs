@@ -1,7 +1,7 @@
 'use strict';
 
-// The app's only browser windows besides its own UI: the sign-in windows. None is ever shown, except one the
-// person asks to see. Electron is injected so main.cjs stays thin.
+// The app's browser windows besides its own UI: the sign-in windows and the page reader's. None is ever shown,
+// except a sign-in window the person asks to see. Electron is injected so main.cjs stays thin.
 
 const { SITES, onSite, navigationAllowed } = require('./sites.cjs');
 
@@ -48,7 +48,7 @@ function createHiddenBrowser({ BrowserWindow, session, log = () => {} }) {
     const block = (event, url) => {
       if (allows(url)) return;
       event.preventDefault();
-      if (navigationAllowed(url)) log(`A sign-in window was kept off ${hostOf(url)}.`, 'error');
+      if (navigationAllowed(url)) log(`A background window was kept off ${hostOf(url)}.`, 'error');
     };
     contents.on('will-navigate', block);
     contents.on('will-redirect', block);
@@ -100,7 +100,14 @@ function createHiddenBrowser({ BrowserWindow, session, log = () => {} }) {
     };
   }
 
-  return { createSignInWindow, partitionSession };
+  // A window that only reads pages on the signed-in session. It is silent, and it may not leave `allows`.
+  function createPageWindow(partition, allows) {
+    const window = hiddenWindow(partition, { title: 'Avenue page' }, (url) => navigationAllowed(url) && allows(url));
+    window.webContents.setAudioMuted(true);
+    return window;
+  }
+
+  return { createSignInWindow, createPageWindow, partitionSession };
 }
 
 function hostOf(url) {

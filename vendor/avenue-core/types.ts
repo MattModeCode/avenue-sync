@@ -8,7 +8,15 @@ export type TopicKind =
   | 'assignment-feedback'
   | 'announcement'
   | 'announcement-attachment'
-  | 'discussion';
+  | 'discussion'
+  | 'assignment'
+  | 'grades'
+  | 'quiz'
+  | 'survey'
+  | 'checklist'
+  | 'calendar'
+  | 'overview'
+  | 'video';
 
 export type EntryStatus = 'queued' | 'ok' | 'failed' | 'skipped';
 
@@ -54,6 +62,8 @@ export type SkipReason =
   | 'depth-limit'
   /** A TopicType outside the two recon observed. It may well be downloadable. */
   | 'unrecognised-topic-type'
+  /** Avenue answered with an error of its own, more than once. The next pass asks again. */
+  | 'server-error'
   /** A response item lacked the fields needed to identify it. */
   | 'malformed-item'
   /** Recognised, and genuinely unreachable: no student route serves the bytes. */
@@ -76,6 +86,36 @@ export interface Deadline {
   readonly url?: string;
   /** When the latest own submission went in; set only for assignment folders that have one. */
   readonly submittedAt?: string;
+}
+
+/** One line of a course's grade book. Comments and descriptions are HTML, as Avenue stores them. */
+export interface GradeRow {
+  readonly id: string;
+  readonly name: string;
+  /** The category it counts in, or null for a category itself and for items outside one. */
+  readonly category: string | null;
+  readonly isTotal: boolean;
+  /** As Avenue shows it ("80 %"), or null with no mark yet. */
+  readonly grade: string | null;
+  readonly points: string | null;
+  readonly weight: string | null;
+  readonly maxPoints: number | null;
+  readonly itemWeight: number | null;
+  readonly comment: string;
+  readonly description: string;
+  readonly updatedAt: string | null;
+}
+
+export interface CourseEvent {
+  readonly id: string;
+  readonly orgUnitId: string;
+  readonly title: string;
+  readonly startsAt: string;
+  readonly endsAt: string | null;
+  readonly isAllDay: boolean;
+  readonly location: string;
+  readonly description: string;
+  readonly url: string;
 }
 
 export interface CrawlOutcome {

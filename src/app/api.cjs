@@ -78,6 +78,14 @@ function createApi({ token, handlers }) {
       if (!ID_PATTERN.test(id)) throw new ApiError('Send ?id= as returned by find, like 12345/file/678.');
       return [200, await handlers.read({ id, offset: number(url, 'offset', 0, 0, Number.MAX_SAFE_INTEGER), maxChars: number(url, 'max', READ_CHARS, 200, MAX_READ_CHARS) })];
     }
+    if (key === 'GET /page') {
+      return [200, await handlers.page({ url: url.searchParams.get('url') || '', offset: number(url, 'offset', 0, 0, Number.MAX_SAFE_INTEGER), maxChars: number(url, 'max', READ_CHARS, 200, MAX_READ_CHARS), fresh: url.searchParams.get('fresh') === '1' })];
+    }
+    if (key === 'POST /save') {
+      const body = await readBody(request);
+      if (typeof body.url !== 'string' || !body.url.trim()) throw new ApiError('Send { "url": "an Avenue address" }.');
+      return [200, await handlers.save({ url: body.url })];
+    }
     if (key === 'GET /grep') {
       if (!words(url).length) throw new ApiError('Give at least one word with ?q=.');
       return [200, await handlers.grep({ course: url.searchParams.get('course') || '', words: words(url), limit: number(url, 'limit', 15, 1, 200) })];
@@ -85,12 +93,19 @@ function createApi({ token, handlers }) {
     if (key === 'GET /due') {
       return [200, await handlers.due({ course: url.searchParams.get('course') || '', days: number(url, 'days', DUE_DAYS, 1, MAX_DUE_DAYS), fresh: url.searchParams.get('fresh') === '1' })];
     }
+    if (key === 'GET /grades') return [200, await handlers.grades({ course: url.searchParams.get('course') || '' })];
+    if (key === 'GET /calendar') {
+      const since = url.searchParams.get('since') || '';
+      if (since && Number.isNaN(Date.parse(since))) throw new ApiError('since must be a date like 2026-12-01.');
+      return [200, await handlers.calendar({ course: url.searchParams.get('course') || '', since, days: number(url, 'days', DUE_DAYS, 1, MAX_DUE_DAYS) })];
+    }
     if (key === 'GET /news') {
       const since = url.searchParams.get('since') || '';
       if (since && Number.isNaN(Date.parse(since))) throw new ApiError('since must be a date like 2026-12-01.');
       return [200, await handlers.news({ course: url.searchParams.get('course') || '', since, limit: number(url, 'limit', FIND_LIMIT, 1, MAX_LIMIT), fresh: url.searchParams.get('fresh') === '1' })];
     }
     if (key === 'POST /open') return [200, await handlers.openSettings()];
+    if (key === 'POST /signin') return [200, await handlers.signIn()];
     if (key === 'POST /auto') {
       const body = await readBody(request);
       if (typeof body.on !== 'boolean') throw new ApiError('Send { "on": true } or { "on": false }.');

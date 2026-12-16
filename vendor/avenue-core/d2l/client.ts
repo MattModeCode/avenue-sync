@@ -37,6 +37,8 @@ export interface ClientOptions {
 }
 
 const DEFAULT_PAUSE_MS = 120;
+const MAX_LIST_PAGES = 200;
+const BUSY_WAITS_MS = [1000, 4000];
 
 export class D2LClient {
   readonly #http: HttpPort;
@@ -53,8 +55,15 @@ export class D2LClient {
   }
 
   async #getJson(url: string): Promise<Fetched> {
-    if (this.#pauseMs > 0) await this.#sleep(this.#pauseMs);
-    const response = await this.#http.get(url);
+    let response: HttpResponse;
+    for (let attempt = 0; ; attempt += 1) {
+      if (this.#pauseMs > 0) await this.#sleep(this.#pauseMs);
+      response = await this.#http.get(url);
+      // A busy server is asked again; any other answer stands.
+      const wait = BUSY_WAITS_MS[attempt];
+      if (wait === undefined || (response.status !== 429 && response.status < 500)) break;
+      await this.#sleep(wait);
+    }
     if (response.status === 403 || response.status === 404) return UNAVAILABLE;
     if (response.status < 200 || response.status >= 300) {
       throw new Error(`GET ${url} failed with ${response.status}`);
@@ -72,6 +81,38 @@ export class D2LClient {
 
   fetch(capability: Capability, params: UrlParams = {}): Promise<Fetched> {
     return this.#getJson(endpointUrl(capability, params, this.#origin));
+  }
+
+  /** The body of an Avenue page, or UNAVAILABLE when the account may not open it. */
+  async fetchPage(path: string): Promise<string | typeof UNAVAILABLE> {
+    if (this.#pauseMs > 0) await this.#sleep(this.#pauseMs);
+    const response = await this.#http.get(`${this.#origin}${path}`);
+    if (response.status === 403 || response.status === 404) return UNAVAILABLE;
+    if (response.status < 200 || response.status >= 300) throw new Error(`GET ${path} failed with ${response.status}`);
+    return response.body;
+  }
+
+  /** Every item of a list, following `Next` when the answer comes in pages. */
+  async fetchList(capability: Capability, params: UrlParams = {}): Promise<Fetched> {
+    const items: unknown[] = [];
+    let url: string | null = endpointUrl(capability, params, this.#origin);
+    for (let pages = 0; url !== null; pages += 1) {
+      if (pages >= MAX_LIST_PAGES) throw new Error(`${capability} did not end after ${MAX_LIST_PAGES} pages`);
+      const page: Fetched = await this.#getJson(url);
+      if (page === UNAVAILABLE) return UNAVAILABLE;
+      if (Array.isArray(page)) return [...items, ...page];
+      const { Objects, Items, Next } = page as { Objects?: unknown; Items?: unknown; Next?: unknown };
+      const found = Objects ?? Items;
+      if (Array.isArray(found)) items.push(...found);
+      url = null;
+      if (typeof Next === 'string' && Next !== '') {
+        const next = new URL(Next, this.#origin);
+        // The session's cookies go with the request, so a page on another site is never followed.
+        if (next.origin !== new URL(this.#origin).origin) throw new Error(`${capability} continues on another site`);
+        url = next.href;
+      }
+    }
+    return items;
   }
 
   /**

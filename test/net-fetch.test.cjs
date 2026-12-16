@@ -64,6 +64,15 @@ test('method, headers and body are passed on, and an aborted signal stops the re
   await assert.rejects(createNetFetch(net)({}, 'https://example.ca/', { signal: controller.signal }), /abort/i);
 });
 
+test('a redirect the caller does not allow is reported, not followed', async () => {
+  const net = fakeNet({ redirects: ['https://avenue.cllmcmaster.ca/d2l/logout'], chunks: ['never'] });
+  const response = await createNetFetch(net)({}, 'https://avenue.cllmcmaster.ca/d2l/x', { mayFollow: () => false });
+  assert.equal(response.status, 302);
+  assert.equal(response.url, 'https://avenue.cllmcmaster.ca/d2l/logout');
+  assert.equal(await response.text(), '');
+  assert.equal(net.made[0].aborted, true);
+});
+
 test('a redirect loop is refused', async () => {
   const net = fakeNet({ redirects: Array.from({ length: 25 }, (_, i) => `https://example.ca/${i}`) });
   await assert.rejects(createNetFetch(net)({}, 'https://example.ca/'), /Too many redirects/);

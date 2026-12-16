@@ -23,6 +23,9 @@ const canRead = (file) => OFFICE.has(extensionOf(file)) || PLAIN.has(extensionOf
 function htmlToText(html) {
   return html
     .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<head\b[\s\S]*?<\/head>/i, ' ')
+    // Cells of a row stay apart, so a grade cannot run into the points beside it.
+    .replace(/<\/t[dh]>\s*(?=<t[dh]\b)/gi, ' | ')
     .replace(/<\/(p|div|li|tr|h[1-6]|br)>|<br\s*\/?>/gi, '\n')
     // Inline tags sit inside a sentence, so removing them must not leave a gap ("<b>room 1</b>." is "room 1.").
     .replace(/<\/?(b|i|u|em|strong|span|a|font|sub|sup|small|mark|code)\b[^>]*>/gi, '')
@@ -38,6 +41,20 @@ function htmlToText(html) {
     .replace(/ ?\n ?/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+// The links of a saved page, with addresses on Avenue made whole. Text alone would drop where they lead.
+const LINK = /<(a|iframe|video|audio|source|embed)\b[^>]*?\s(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>(?:(?<=<a\b[^>]*>)([\s\S]*?)<\/a>)?/gi;
+function htmlLinks(html, base = 'https://avenue.cllmcmaster.ca/') {
+  const found = new Map();
+  for (const [, , double, single, label = ''] of html.matchAll(LINK)) {
+    const address = htmlToText(double ?? single ?? '');
+    // A bare file name is relative to a folder this page does not name, so it is listed as written.
+    let url = address;
+    if (/^(https?:)?\//i.test(address)) { try { url = new URL(address, base).href; } catch { /* listed as written */ } }
+    if (url && !/^(#|javascript:|data:)/i.test(url) && !found.has(url)) found.set(url, { text: htmlToText(label).replace(/\s+/g, ' ').slice(0, 200), url });
+  }
+  return [...found.values()];
 }
 
 async function readOffice(file) {
@@ -117,4 +134,4 @@ function findLines(text, matches, words, limit, context = 70) {
   return hits;
 }
 
-module.exports = { canRead, extract, readOffice, htmlToText, createTextStore, slice, findLines };
+module.exports = { canRead, isHtml: (file) => HTML.has(extensionOf(file)), extract, readOffice, htmlToText, htmlLinks, createTextStore, slice, findLines };

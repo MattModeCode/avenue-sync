@@ -8,7 +8,7 @@
  */
 
 import type { Course, Topic, TopicKind } from '../types.js';
-import { CONTENT_TYPE, TOPIC_TYPE, endpointUrl } from './endpoints.js';
+import { AVENUE_ORIGIN, CONTENT_TYPE, TOPIC_TYPE, endpointUrl } from './endpoints.js';
 import type { SkipLedger } from './ledger.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -210,17 +210,32 @@ export function toContentTopic(
       title: ref.title,
       modulePath,
       downloadUrl: null,
-      inlineBody: ref.url ?? '',
+      // A quicklink is written relative to Avenue; on its own it must still lead somewhere.
+      inlineBody: ref.url?.startsWith('/') ? `${origin ?? AVENUE_ORIGIN}${ref.url}` : (ref.url ?? ''),
       revision: ref.lastModified,
       suggestedFileName: `${ref.title}.url.txt`,
     };
   }
   if (ref.topicType === TOPIC_TYPE.contentService) {
-    // A lecture recording behind Brightspace Content Service. Its Url is a URN,
-    // not an address, and no student route serves the bytes. Recording it as a
-    // topic would park a permanent failure in the manifest for every one.
-    ledger?.note('no-download-route', 'content service video');
-    return null;
+    // Media behind Brightspace Content Service. Its Url is a URN, not an address, and the file route refuses it,
+    // but the player on the topic's own page is handed a short-lived address for it. So the download address is
+    // that page, and whoever downloads a video opens it there (see openMedia in sync.cjs).
+    const media = /:(video|audio):/.exec(ref.url ?? '')?.[1];
+    if (media === undefined) {
+      ledger?.note('no-download-route', 'content service item');
+      return null;
+    }
+    return {
+      id: ref.id,
+      orgUnitId,
+      kind: 'video',
+      title: ref.title,
+      modulePath,
+      downloadUrl: `${origin ?? AVENUE_ORIGIN}/d2l/le/lessons/${orgUnitId}/topics/${ref.id}`,
+      inlineBody: null,
+      revision: ref.lastModified,
+      suggestedFileName: /\.[a-z0-9]{2,4}$/i.test(ref.title) ? ref.title : `${ref.title}.${media === 'video' ? 'mp4' : 'mp3'}`,
+    };
   }
   if (ref.topicType !== TOPIC_TYPE.file) {
     // Recon observed only 1 (file) and 3 (link). Anything else may well be
@@ -513,7 +528,7 @@ export function parsePosts(
 }
 
 /** Items of a D2L list response: a bare array, or an ObjectListPage's Objects / Items. */
-function listItems(raw: unknown): unknown[] {
+function listItems(raw: unknown): readonly unknown[] {
   if (Array.isArray(raw)) return raw;
   if (isRecord(raw)) return asArray(raw['Objects'] ?? raw['Items']);
   return [];

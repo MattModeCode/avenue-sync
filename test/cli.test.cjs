@@ -31,6 +31,11 @@ async function withApp(overrides, run) {
     due: ({ course, days, fresh }) => { calls.push(['due', course, days, fresh]); return { days, items: [{ course: 'DEMO 1A03', title: 'Lab 2', dueAt: '2026-12-10T15:00:00.000Z', url: '' }] }; },
     news: ({ course, since, limit, fresh }) => { calls.push(['news', course, since, limit, fresh]); return { matched: 1, more: 0, items: [{ id: '1/announcement/5', course: 'DEMO 1A03', title: 'Room change', date: '2026-12-02T12:00:00.000Z' }] }; },
     get: ({ ids }) => { calls.push(['get', ids]); return { downloaded: ids.length, adopted: 0, failed: 0, saved: ['/r/a.pdf'] }; },
+    page: ({ url, offset }) => { calls.push(['page', url, offset]); return { kind: 'page', title: 'Quizzes', url, text: 'Quiz 1', chars: 6, offset, next: null, complete: true, links: [{ text: 'Quiz 1', url: 'https://avenue.cllmcmaster.ca/d2l/q' }] }; },
+    save: ({ url }) => { calls.push(['save', url]); return { path: '/r/page.txt', alreadyHad: false }; },
+    signIn: () => ({ state: 'signed-in', detail: '', mfaNumber: null }),
+    grades: ({ course }) => { calls.push(['grades', course]); return { courses: [{ course: 'DEMO 1A03', final: '', closed: false, items: [{ id: '5', name: 'Quiz 1', category: 'Quizzes', isTotal: false, grade: '80 %', points: '8 / 10', weight: null, comment: 'Good' }] }] }; },
+    calendar: ({ course, days, since }) => { calls.push(['calendar', course, days, since]); return { items: [{ course: 'DEMO 1A03', title: 'Lecture', startsAt: '2026-12-10T15:00:00.000Z', isAllDay: false, location: 'Room 1', description: '' }] }; },
     sync: ({ courses }) => { calls.push(['sync', courses]); return { started: ['avenue'], courses }; },
     ...overrides,
   };
@@ -196,7 +201,7 @@ function mcp(env, messages) {
 
 const toolCall = (id, name, args) => ({ id, method: 'tools/call', params: { name: 'avenue_' + name, arguments: args } });
 
-test('MCP: negotiate, list and call all twelve tools through stdio', async () => {
+test('MCP: negotiate, list and call every tool through stdio', async () => {
   await withApp({ log: () => [{ time: 0, message: 'Log entry' }] }, async ({ env, calls }) => {
     const cases = {
       status: [{}, /sign-in signed-in/],
@@ -211,6 +216,11 @@ test('MCP: negotiate, list and call all twelve tools through stdio', async () =>
       sync: [{ courses: ['math'], wait: false }, /started/],
       auto: [{ on: false }, /"autoSync":false/],
       log: [{}, /Log entry/],
+      page: [{ url: '/d2l/q' }, /Quiz 1\n\nLinks:\nQuiz 1: \/d2l\/q$/],
+      save: [{ url: '/d2l/q' }, /Saved: \/r\/page\.txt/],
+      signin: [{}, /Signed in/],
+      grades: [{ course: 'demo' }, /Quizzes \/ Quiz 1: 80 %, 8 \/ 10 points \| Good/],
+      calendar: [{ days: 7, since: '2026-12-01' }, /Lecture \(Room 1\)/],
     };
     const replies = await mcp(env, [
       { id: 0, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } } },
@@ -219,7 +229,7 @@ test('MCP: negotiate, list and call all twelve tools through stdio', async () =>
       ...Object.entries(cases).map(([name, [args]]) => toolCall(name, name, args)),
     ]);
     const byId = Object.fromEntries(replies.map((r) => [r.id, r]));
-    assert.equal(replies.length, 14);
+    assert.equal(replies.length, Object.keys(cases).length + 2);
     assert.ok(replies.every((r) => r.jsonrpc === '2.0'));
     assert.ok(byId[0].result.capabilities.tools);
     assert.equal(byId[0].result.protocolVersion, '2025-11-25');

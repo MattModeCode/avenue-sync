@@ -88,7 +88,7 @@ const SYLLABUS_PATTERN = /syllabus|course outline|course info/i;
 const TUTORIAL_PATTERN = /tutorial/i;
 
 function courseFolderFor(topic: Topic): CourseFolder {
-  if (topic.kind.startsWith('assignment-')) return 'Assignments';
+  if (topic.kind === 'assignment' || topic.kind.startsWith('assignment-')) return 'Assignments';
   const haystack = [topic.title, ...topic.modulePath].join(' / ');
   if (SYLLABUS_PATTERN.test(haystack)) return 'Syllabus';
   if (TUTORIAL_PATTERN.test(haystack)) return 'Tutorials';

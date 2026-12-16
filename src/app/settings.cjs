@@ -5,7 +5,7 @@
 const os = require('node:os');
 const path = require('node:path');
 
-const KINDS = Object.freeze(['file', 'link', 'html', 'assignment-attachment', 'assignment-submission', 'assignment-feedback', 'announcement', 'announcement-attachment', 'discussion']);
+const KINDS = Object.freeze(['file', 'link', 'html', 'assignment-attachment', 'assignment-submission', 'assignment-feedback', 'announcement', 'announcement-attachment', 'discussion', 'assignment', 'grades', 'quiz', 'survey', 'checklist', 'calendar', 'overview', 'video']);
 const LAYOUTS = Object.freeze(['sorted', 'mirror']);
 const INTERVAL_MIN = 15;
 const INTERVAL_MAX = 7 * 24 * 60;
@@ -65,7 +65,8 @@ function validate(input, options = {}) {
     root,
     macId,
     layout,
-    kinds: Object.fromEntries(KINDS.map((kind) => [kind, raw.kinds ? raw.kinds[kind] === true : base.kinds[kind]])),
+    // A kind the saved file has never heard of came with an update, so it starts on like the rest.
+    kinds: Object.fromEntries(KINDS.map((kind) => [kind, raw.kinds && Object.hasOwn(raw.kinds, kind) ? raw.kinds[kind] === true : base.kinds[kind]])),
     interval,
     autoSync: raw.autoSync === true,
     courses,

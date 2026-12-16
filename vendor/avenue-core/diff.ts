@@ -2,7 +2,7 @@
 import { buildPath, safeDownloadName, splitSubpath, uniquePath } from './paths.js';
 import { keyOf, needsFetch, takenPaths } from './manifest.js';
 import { classifyTopic, courseFolderName } from './routing.js';
-import type { Course, Manifest, Settings, SyncPlan, Topic } from './types.js';
+import type { Course, Manifest, Settings, SyncPlan, Topic, TopicKind } from './types.js';
 
 export const COURSE_META_FOLDER = '_course';
 
@@ -18,7 +18,9 @@ export function plannedPath(course: Course, topic: Topic, root: string): string 
     case 'file':
     case 'link':
     case 'html':
+    case 'video':
       return buildPath([...splitSubpath(root), courseFolder, ...topic.modulePath, name]);
+    case 'assignment':
     case 'assignment-attachment':
     case 'assignment-submission':
     case 'assignment-feedback':
@@ -42,8 +44,19 @@ export function plannedPath(course: Course, topic: Topic, root: string): string 
         ...topic.modulePath,
         name,
       ]);
+    case 'grades':
+    case 'quiz':
+    case 'survey':
+    case 'checklist':
+    case 'calendar':
+    case 'overview':
+      return buildPath([...splitSubpath(root), courseFolder, COURSE_META_FOLDER, ...topic.modulePath, name]);
   }
 }
+
+/** Pages this crawler writes from live data. A change updates the same file instead of adding a second one. */
+const LIVE_KINDS: ReadonlySet<TopicKind> = new Set<TopicKind>(['assignment', 'grades', 'quiz', 'survey', 'checklist', 'calendar', 'overview']);
+export const isLive = (kind: TopicKind): boolean => LIVE_KINDS.has(kind);
 
 /**
  * Where one topic lands under the download root: `_media/<bucket>/<file>` for anything classified as
@@ -113,7 +126,7 @@ export function planCourse(
 
     // Re-use the path we already assigned so a retry overwrites rather than duplicates.
     const path =
-      existing !== undefined && existing.revision === topic.revision
+      existing !== undefined && (isLive(topic.kind) || existing.revision === topic.revision)
         ? existing.path
         : uniquePath(plannedPathForSettings(course, topic, settings), taken);
     taken.add(path);

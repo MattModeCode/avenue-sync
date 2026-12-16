@@ -46,6 +46,8 @@ const kinds = {
   file:'Files', link:'Links', html:'Pages', 'assignment-attachment':'Assignment files',
   'assignment-submission':'Your submissions', 'assignment-feedback':'Feedback',
   announcement:'Announcements', 'announcement-attachment':'Announcement files', discussion:'Discussions',
+  assignment:'Assignment details', grades:'Grades', quiz:'Quizzes', survey:'Surveys', checklist:'Checklists',
+  calendar:'Calendar', overview:'Course overview', video:'Videos',
 };
 const clients = [
   ['codex','Codex','codex','code'], ['claude','Claude Code','claudeCode','terminal'],

@@ -24,8 +24,12 @@ const USAGE = `avenue: find, read and download McMaster Avenue course files thro
 
   avenue find [COURSE] WORDS...      search titles on Avenue (all your courses unless COURSE is given); prints ids
   avenue read ID [--offset N]        the text of one item (downloads it first if needed), in pieces; --max N sets the size
+  avenue page ADDRESS                read any Avenue page, API route or link, with the links on it
+  avenue save ADDRESS                save what is at one Avenue address
   avenue grep [COURSE] WORDS...      search inside the text of downloaded files
   avenue due [COURSE] [--days N]     deadlines in the next N days (default 14)
+  avenue grades [COURSE]             every grade, with points, weight and comments, straight from Avenue
+  avenue calendar [COURSE] [--days N] [--since D]   everything on the calendar, lectures included
   avenue news [COURSE] [--since D]   recent announcements; read one with its id
   avenue get ID...                   download exactly those items (ids come from find); prints the saved paths
   avenue get COURSE WORDS... --all-matches   find, then download every match
@@ -33,6 +37,7 @@ const USAGE = `avenue: find, read and download McMaster Avenue course files thro
   avenue files [COURSE] [--limit N]  what has been downloaded, newest first
   avenue sync [COURSE...] [--wait]   download everything new (every enabled course, or the ones named)
   avenue auto on|off                 switch automatic background sync
+  avenue signin                      sign in again now (may ask for approval on your phone)
   avenue status | log | open         sign-in state, recent activity, the app window
   avenue mcp                         serve these as MCP tools on stdin/stdout
 
@@ -89,9 +94,12 @@ function launchApp() {
   delete env.ELECTRON_RUN_AS_NODE;
   let command;
   if (process.platform === 'darwin') {
+    // Start the app this command came with. By name, macOS may pick another copy, such as an old one in a backup.
+    const own = /^(.*\.app)\/Contents\/MacOS\//.exec(process.execPath)?.[1];
+    const app = own && path.basename(own) === 'Avenue Sync.app' ? own : 'Avenue Sync';
     // `open` reports a missing app only after it has returned, so check first rather than wait for a launch that never happens.
-    if (require('node:child_process').spawnSync('open', ['-Ra', 'Avenue Sync'], { stdio: 'ignore' }).status !== 0) return false;
-    command = ['open', ['-g', '-a', 'Avenue Sync', '--args', '--hidden']];
+    if (require('node:child_process').spawnSync('open', ['-Ra', app], { stdio: 'ignore' }).status !== 0) return false;
+    command = ['open', ['-g', '-a', app, '--args', '--hidden']];
   }
   else if (process.platform === 'win32') {
     const exe = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Avenue Sync', 'Avenue Sync.exe');
@@ -146,6 +154,7 @@ const itemId = { type: 'string', pattern: ID_PATTERN.source };
 
 const OPERATIONS = {
   status: { about: 'Sign-in state, auto-sync setting and last sync time.', params: {}, run: () => call('GET', '/status') },
+  signin: { about: 'Sign in to Avenue again when status says signed-out. It may send an approval request to the student\'s phone, so use it only while they are there. Returns the number to enter, if there is one.', params: {}, run: () => call('POST', '/signin', undefined, LONG_MS) },
   courses: { about: 'The active Avenue courses, with downloaded file counts, sizes and folders.', params: {}, run: async () => (await call('GET', '/courses')).courses },
   find: {
     about: 'Search item titles, kinds and module paths on Avenue without downloading (all enabled courses unless course is given). Every word must match. Returns ids for read and get.',
@@ -156,9 +165,24 @@ const OPERATIONS = {
     run: ({ course = '', query = '', limit = 20, fresh = false }) => call('GET', `/find?${new URLSearchParams({ course, q: query, limit: String(limit), ...(fresh ? { fresh: '1' } : {}) })}`, undefined, LONG_MS),
   },
   read: {
-    about: 'The text of one item (PDF, Word, PowerPoint, Excel, page, announcement), downloading it first if needed. Long items come in pieces: pass the returned next as offset.',
+    about: 'The text of one item (PDF, Word, PowerPoint, Excel, page, announcement, assignment details with rubric and feedback, quiz details), and the links in it, downloading it first if needed. Long items come in pieces: pass the returned next as offset.',
     params: { id: { ...itemId, required: true, about: 'Item id from find, like 12345/file/678.' }, offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER, about: 'Character to start at (default 0).' }, max: { type: 'integer', minimum: 200, maximum: 50000, about: 'Characters to return (default 8000, most 50000).' } },
     run: ({ id, offset = 0, max = 8000 }) => call('GET', `/read?${new URLSearchParams({ id, offset: String(offset), max: String(max) })}`, undefined, LONG_MS),
+  },
+  page: {
+    about: 'Read any Avenue page, API route or linked file by its address: home, grades, quizzes, rubrics, class progress, groups, a link found in another page. Returns the text as a person sees it, then every link on it to follow next. Read-only. Addresses look like /d2l/lms/grades/my_grades/main.d2l?ou=COURSE_ID or /d2l/api/le/1.99/COURSE_ID/grades/. Pages that could start a quiz attempt, submit or sign out are refused.',
+    params: {
+      url: { type: 'string', pattern: '\\S', required: true, about: 'An Avenue address or path.' },
+      offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER, about: 'Character to start at (default 0).' },
+      max: { type: 'integer', minimum: 200, maximum: 50000, about: 'Characters to return (default 8000, most 50000).' },
+      fresh: { type: 'boolean', about: 'Load it again instead of using the copy from the last 5 minutes.' },
+    },
+    run: ({ url, offset = 0, max = 8000, fresh = false }) => call('GET', `/page?${new URLSearchParams({ url, offset: String(offset), max: String(max), ...(fresh ? { fresh: '1' } : {}) })}`, undefined, LONG_MS),
+  },
+  save: {
+    about: 'Save whatever is at one Avenue address into the download folder: a linked file as it is, a page as text. For normal course items use get.',
+    params: { url: { type: 'string', pattern: '\\S', required: true, about: 'An Avenue address or path.' } },
+    run: ({ url }) => call('POST', '/save', { url }, LONG_MS),
   },
   grep: {
     about: 'Search inside the text of files already downloaded. Every word must be on one line. Returns ids and snippets.',
@@ -169,6 +193,16 @@ const OPERATIONS = {
     about: 'Assignment, quiz and calendar deadlines in the next days, soonest first.',
     params: { days: { type: 'integer', minimum: 1, maximum: 400, about: 'How far ahead (default 14).' }, course: courseParam, fresh: freshParam },
     run: ({ course = '', days = 14, fresh = false }) => call('GET', `/due?${new URLSearchParams({ course, days: String(days), ...(fresh ? { fresh: '1' } : {}) })}`, undefined, LONG_MS),
+  },
+  grades: {
+    about: 'Every grade item with its mark, points, weight and comments, read from Avenue now. Items without a mark yet are listed too.',
+    params: { course: courseParam },
+    run: ({ course = '' }) => call('GET', `/grades?${new URLSearchParams({ course })}`, undefined, LONG_MS),
+  },
+  calendar: {
+    about: 'Everything on the course calendars (lectures, labs, exams, due dates), soonest first. For deadlines alone use due.',
+    params: { course: courseParam, days: { type: 'integer', minimum: 1, maximum: 400, about: 'How far ahead (default 14).' }, since: { type: 'string', format: 'date', about: 'Also past events from this date on, like 2026-09-01.' } },
+    run: ({ course = '', days = 14, since = '' }) => call('GET', `/calendar?${new URLSearchParams({ course, days: String(days), since })}`, undefined, LONG_MS),
   },
   news: {
     about: 'Recent announcements, newest first. Read one with read and its id.',
@@ -242,20 +276,28 @@ function splitCourse(positional, flags) {
 const day = (iso) => (iso ? new Date(iso).toLocaleDateString('en-CA') : '');
 const when2 = (iso) => (iso ? new Date(iso).toLocaleString('en-CA', { dateStyle: 'short', timeStyle: 'short', hour12: false }) : '');
 
+const linkList = (links = []) => (links.length ? `\n\nLinks:\n${links.map((link) => `${link.text || '(no text)'}: ${link.url.replace('https://avenue.cllmcmaster.ca', '')}`).join('\n')}` : '');
+const gradeLine = (g) => `${g.isTotal ? `${g.name} (category)` : `${g.category ? `${g.category} / ` : ''}${g.name}`}: ${[g.grade || 'no grade yet', g.points && `${g.points} points`, g.weight && `${g.weight} weight`].filter(Boolean).join(', ')}${g.comment ? ` | ${g.comment.replace(/\s*\n\s*/g, ' ')}` : ''}`;
+
 // Compact on purpose: these lines are what an assistant reads, so there is no padding and no repeated field names.
 const TEXT = {
   status: (d) => [`Download folder: ${d.root}`, `Automatic sync: ${d.autoSync ? 'on' : 'off'}`,
     `Avenue: ${d.avenue.running ? 'syncing' : d.avenue.error ? `error: ${d.avenue.error}` : `last ok ${when(d.avenue.lastOkAt)}`} (sign-in ${d.avenue.session})`].join('\n'),
+  signin: (d) => (d.state === 'signed-in' ? 'Signed in.' : d.state === 'waiting-mfa' ? `${d.detail} Then check status.` : `Not signed in (${d.state}): ${d.detail}`),
   courses: (rows) => (rows.length ? pad([['COURSE', 'ON', 'FILES', 'SIZE', 'LAST SYNC', 'NAME'], ...rows.map((c) => [c.code, c.enabled ? 'yes' : 'no', c.files, mb(c.bytes), when(c.lastSyncedAt), c.name])]) : 'No courses yet. Sign in first.'),
   find: (d) => {
     if (!d.topics.length) return `Nothing matched in ${d.course} (${d.total} items).`;
     const rows = d.topics.map((t) => `${t.id} ${t.downloaded ? 'have' : 'new'} ${t.kind} ${d.scope === 'all' ? `[${t.course}] ` : ''}${t.module ? `${t.module} / ${t.title}` : t.title}`);
     return `${d.matched} of ${d.total} items in ${d.course}:\n${rows.join('\n')}${d.more ? `\n+${d.more} more (raise --limit)` : ''}`;
   },
-  read: (d) => `${d.title} (${d.id})\n${d.path}\n${d.offset}-${d.offset + d.text.length} of ${d.chars} chars${d.next === null ? ' (end)' : `, continue with --offset ${d.next}`}\n\n${d.text}`,
+  read: (d) => `${d.title} (${d.id})\n${d.path}\n${d.offset}-${d.offset + d.text.length} of ${d.chars} chars${d.next === null ? ' (end)' : `, continue with --offset ${d.next}`}\n\n${d.text}${linkList(d.links)}`,
+  page: (d) => `${d.title}\n${d.url}\n${d.offset}-${d.offset + d.text.length} of ${d.chars} chars${d.next === null ? ' (end)' : `, continue with --offset ${d.next}`}${d.complete ? '' : ' (the page was still loading)'}\n\n${d.text}${linkList(d.links)}`,
+  save: (d) => `${d.alreadyHad ? 'Already on disk' : 'Saved'}: ${d.path}`,
   grep: (d) => `${d.hits.length ? d.hits.map((h) => `${h.id} [${h.course}] ${h.title}: ${h.snippet}`).join('\n') : 'No matches.'}\nSearched ${d.searched} files${d.skipped ? `, ${d.skipped} not searched (changed, unreadable or out of time)` : ''}.${d.unverified ? ' ' + d.unverified + ' older items need verification. Use read on an item or ask before syncing.' : ''}`,
   due: (d) => (d.items.length ? d.items.map((i) => `${when2(i.dueAt)}  ${i.course}  ${i.title}`).join('\n') : `Nothing due in the next ${d.days} days.`),
   news: (d) => (d.items.length ? `${d.items.map((i) => `${day(i.date)} ${i.id} [${i.course}] ${i.title}`).join('\n')}${d.more ? `\n+${d.more} more` : ''}` : 'No announcements.'),
+  grades: (d) => d.courses.map((c) => `${c.course}${c.final ? `, final grade ${c.final}` : ''}\n${c.items.length ? c.items.map(gradeLine).join('\n') : c.closed ? 'This course does not show grades.' : 'No grade items.'}`).join('\n\n'),
+  calendar: (d) => (d.items.length ? d.items.map((e) => `${e.isAllDay ? day(e.startsAt) : when2(e.startsAt)}  ${e.course}  ${e.title}${e.location ? ` (${e.location})` : ''}${e.description ? `: ${e.description.replace(/\s*\n\s*/g, ' ')}` : ''}`).join('\n') : 'Nothing on the calendar.'),
   get: (d) => `Downloaded ${d.downloaded}, already on disk ${(d.adopted || 0) + (d.alreadyHad || 0)}${d.failed ? `, failed ${d.failed}` : ''}${d.missing?.length ? `, not found ${d.missing.length} (${d.missing.join(', ')})` : ''}.${d.saved.length ? `\n${d.saved.join('\n')}` : ''}`,
   files: (rows) => (rows.length ? pad(rows.map((f) => [f.course, f.kind, f.title, f.path])) : 'No files yet.'),
   log: (events) => events.slice(-30).map((e) => `${new Date(e.time).toLocaleTimeString()}  ${e.message}`).join('\n'),
@@ -267,12 +309,18 @@ async function command(name, positional, flags) {
     if (positional.length !== 1 || !ID_PATTERN.test(positional[0])) throw new CliError('Use: avenue read ID (ids come from `avenue find`).');
     return OPERATIONS.read.run({ id: positional[0], offset: flags.offset, max: flags.max });
   }
+  if (name === 'page' || name === 'save') {
+    if (positional.length !== 1) throw new CliError(`Use: avenue ${name} ADDRESS (put it in quotes).`);
+    return OPERATIONS[name].run({ url: positional[0], offset: flags.offset, max: flags.max, fresh: flags.fresh });
+  }
   if (name === 'grep') {
     const [course, words] = splitCourse(positional, flags);
     if (!words.length) throw new CliError('Use: avenue grep [COURSE] WORDS...');
     return OPERATIONS.grep.run({ course, query: words.join(' '), limit: flags.limit });
   }
   if (name === 'due') return OPERATIONS.due.run({ course: positional[0] || flags.course || '', days: flags.days, fresh: flags.fresh });
+  if (name === 'grades') return OPERATIONS.grades.run({ course: positional[0] || flags.course || '' });
+  if (name === 'calendar') return OPERATIONS.calendar.run({ course: positional[0] || flags.course || '', days: flags.days, since: flags.since });
   if (name === 'news') return OPERATIONS.news.run({ course: positional[0] || flags.course || '', since: flags.since, limit: flags.limit, fresh: flags.fresh });
   if (name === 'files') return OPERATIONS.files.run({ course: positional[0] || flags.course || '', limit: flags.limit });
   if (name === 'sync') {
@@ -372,7 +420,7 @@ async function handleRpc(message) {
   if (method === 'initialize') {
     if (typeof params.protocolVersion !== 'string') throw rpcError(-32602, 'Expected protocolVersion');
     const protocolVersion = PROTOCOLS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOLS.at(-1);
-    return { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'avenue-sync', version: '1.0.0' } };
+    return { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'avenue-sync', version: '1.1.0' } };
   }
   if (method === 'ping') return {};
   if (method === 'tools/list') return { tools: toolList() };

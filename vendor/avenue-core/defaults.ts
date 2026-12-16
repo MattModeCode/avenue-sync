@@ -6,7 +6,6 @@ export const MIN_INTERVAL_HOURS = 1;
 export const MAX_INTERVAL_HOURS = 168;
 export const MIN_CONCURRENCY = 1;
 export const MAX_CONCURRENCY = 6;
-export const MAX_ATTEMPTS = 3;
 
 export const DEFAULT_SETTINGS: Settings = Object.freeze({
   downloadSubpath: 'Avenue',
@@ -25,6 +24,14 @@ export const DEFAULT_SETTINGS: Settings = Object.freeze({
     announcement: true,
     'announcement-attachment': true,
     discussion: true,
+    assignment: true,
+    grades: true,
+    quiz: true,
+    survey: true,
+    checklist: true,
+    calendar: true,
+    overview: true,
+    video: true,
   }),
 });
 
