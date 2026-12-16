@@ -20,6 +20,10 @@ const PAGES = {
   '/d2l/slow': () => html('<p>Navbar</p><div id="c"></div><script>fetch("/d2l/data").then((r) => r.text()).then((t) => { c.textContent = t; });</script>'),
   '/d2l/data': () => later(3500, new Response('The late content')),
   '/d2l/tool': () => html('<p>Lesson</p><iframe src="/d2l/le/lti/1/toolLaunch/2"></iframe><iframe src="/d2l/inner"></iframe><form id="f" method="post" target="p" action="/d2l/post"></form><iframe name="p"></iframe><script>f.submit()</script>'),
+  '/d2l/stuck': () => html('<p>Navbar</p><script>fetch("/d2l/never")</script>'),
+  '/d2l/never': () => new Promise(() => {}),
+  '/d2l/objects': () => html('<p>Lesson</p><object data="/d2l/le/lti/1/toolLaunch/3"></object><embed src="/d2l/le/lti/1/toolLaunch/4"><object data="/d2l/inner"></object>'),
+  '/d2l/broken': () => Response.error(),
   '/d2l/inner': () => html('<p>Inside</p>'),
   '/d2l/away': () => new Response(null, { status: 302, headers: { location: '/d2l/login' } }),
   '/d2l/silent': () => new Promise(() => {}),
@@ -48,6 +52,14 @@ app.whenReady().then(async () => {
   assert.match(tool.text, /Lesson[\s\S]*Inside/);
   assert.ok(!asked.some((line) => line.includes('/lti/')), 'a frame must not launch a tool');
   assert.ok(!asked.some((line) => line.startsWith('POST')), 'a frame must not submit a form');
+
+  const objects = await read('/d2l/objects');
+  assert.match(objects.text, /Lesson/);
+  assert.ok(!asked.some((line) => line.includes('/lti/')), 'an object or embed must not launch a tool');
+
+  const stuck = await read('/d2l/stuck');
+  assert.deepEqual([stuck.text, stuck.complete], ['Navbar', false], 'a page still waiting for something is not complete');
+  await assert.rejects(read('/d2l/broken'), /did not open/);
 
   await assert.rejects(read('/d2l/away'), /did not open/);
   assert.ok(!asked.includes('GET /d2l/login'));

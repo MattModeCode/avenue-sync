@@ -113,9 +113,9 @@ export class D2LCrawler {
     const ledger = new SkipLedger();
     const deadlines: Deadline[] = [];
     const ignored: string[] = [];
-    // Here an error is passed on: a list of deadlines with a hole in it would read as "nothing due".
-    await this.#crawlAssignments(course, ledger, deadlines, ignored, null);
-    deadlines.push(...(await this.#crawlDueDates(orgUnitId, ledger, ignored)));
+    // The caller must name what the ledger holds: a list of deadlines with a hole in it would read as "nothing due".
+    await this.#guard(ledger, 'assignments', () => this.#crawlAssignments(course, ledger, deadlines, ignored, null));
+    await this.#guard(ledger, 'due dates', async () => { deadlines.push(...(await this.#crawlDueDates(orgUnitId, ledger, ignored))); });
     return { topics: [], skips: ledger.entries, deadlines: deadlines.map((item) => this.#withUrl(item)), ignored };
   }
 
@@ -328,8 +328,7 @@ export class D2LCrawler {
     };
     for (const folder of parseAssignmentFolders(raw, orgUnitId, this.#origin)) {
       // A page written without its submissions would replace one that has them, so an error leaves the folder alone.
-      if (topics === null) await read(folder);
-      else await this.#guard(ledger, `assignment ${folder.name}`, () => read(folder));
+      await this.#guard(ledger, `assignment ${folder.name}`, () => read(folder));
     }
   }
 

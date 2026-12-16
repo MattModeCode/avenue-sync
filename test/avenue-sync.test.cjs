@@ -234,7 +234,7 @@ test('deadlines are crawled once, cached, and carry their Avenue page', async ()
   const { fetchFn, requests } = createFakeAvenue({ extras: true });
   const catalog = createCatalog(path.join(dir, 'catalog.json'));
   const [course] = await a.listCourses(fetchFn);
-  const first = await a.courseDeadlines({ fetchFn, course, catalog });
+  const { deadlines: first } = await a.courseDeadlines({ fetchFn, course, catalog });
   const quiz = first.find((d) => d.id === 'quiz-7');
   assert.equal(quiz.title, 'Quiz 3');
   assert.match(quiz.url, /quiz_summary\.d2l\?ou=100&qi=7/);
@@ -250,7 +250,7 @@ test('a catalog that cannot be written never breaks a search, a deadline lookup 
   const [course] = await a.listCourses(fetchFn);
   const found = await a.findTopics({ fetchFn, course, words: ['syllabus'], manifestFile: path.join(dir, 'm.json'), catalog: broken });
   assert.equal(found.topics.length, 1);
-  assert.ok((await a.courseDeadlines({ fetchFn, course, catalog: broken })).length > 0);
+  assert.ok((await a.courseDeadlines({ fetchFn, course, catalog: broken })).deadlines.length > 0);
   const pass = await a.runAvenueSync({ fetchFn, sleep, root: path.join(dir, 'o'), manifestFile: path.join(dir, 'm.json'), only: new Set(['100/file/10']), catalog: broken });
   assert.equal(pass.downloaded, 1);
 });

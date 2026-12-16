@@ -9,6 +9,7 @@
 
 import type { Course, Topic, TopicKind } from '../types.js';
 import { AVENUE_ORIGIN, CONTENT_TYPE, TOPIC_TYPE, endpointUrl } from './endpoints.js';
+import { safeHtml } from './html.js';
 import type { SkipLedger } from './ledger.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -281,7 +282,7 @@ export function parseAnnouncements(raw: unknown, orgUnitId: string, origin?: str
       title,
       modulePath: ['Announcements'],
       downloadUrl: null,
-      inlineBody: str(body['Html']) ?? str(body['Text']) ?? '',
+      inlineBody: safeHtml(str(body['Html']) ?? str(body['Text']) ?? ''),
       revision: str(entry['LastModifiedDate']) ?? str(entry['CreatedDate']),
       suggestedFileName: `${title}.html`,
     });
@@ -519,7 +520,7 @@ export function parsePosts(
       title: subject,
       modulePath: ['Discussions', forumName, topicName],
       downloadUrl: null,
-      inlineBody: str(message['Html']) ?? str(message['Text']) ?? '',
+      inlineBody: safeHtml(str(message['Html']) ?? str(message['Text']) ?? ''),
       revision: str(entry['LastEditedDate']) ?? str(entry['DatePosted']),
       suggestedFileName: `${subject}.html`,
     });

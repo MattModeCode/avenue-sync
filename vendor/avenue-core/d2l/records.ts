@@ -9,6 +9,7 @@
 import { createHash } from 'node:crypto';
 import type { CourseEvent, GradeRow, Topic, TopicKind } from '../types.js';
 import { AVENUE_ORIGIN } from './endpoints.js';
+import { safeHtml } from './html.js';
 
 type Dict = Record<string, unknown>;
 
@@ -27,16 +28,12 @@ export function objects(raw: unknown): Dict[] {
 const escape = (value: string): string =>
   value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-/** An instructor's HTML, without what could hide the rest of the page, replace it or run on it. */
-const fragment = (html: string): string =>
-  html.replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/<(script|style|title|textarea|template)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, '').replace(/<\/?(?:meta|base|link|html|head|body|plaintext|xmp|noscript)\b[^>]*>/gi, '').trim();
-
 /** D2L's rich text: { Html, Text }, sometimes one level down under Text, with its own "shown to students" switch. */
 function rich(value: unknown): string {
   const outer = dict(value);
   if (outer['IsDisplayed'] === false) return '';
   const inner = isRecord(outer['Text']) ? outer['Text'] : outer;
-  const html = fragment(text(inner['Html']));
+  const html = safeHtml(text(inner['Html']));
   if (html !== '') return html;
   return text(inner['Text']) === '' ? '' : `<p>${escape(text(inner['Text'])).replace(/\r?\n/g, '<br>')}</p>`;
 }
@@ -90,7 +87,7 @@ const STYLE = 'body{font:15px/1.5 system-ui,sans-serif;max-width:60rem;margin:2r
 function page(source: RecordSource, draft: Draft): Topic {
   const origin = source.origin ?? AVENUE_ORIGIN;
   const html = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; form-action 'none'"><base href="${origin}/"><title>${escape(draft.title)}</title><style>${STYLE}</style></head>
+<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; form-action 'none'"><base href="${origin}/"><title>${escape(draft.title)}</title><style>${STYLE}</style></head>
 <body>
 <h1>${escape(draft.title)}</h1>
 <p>${escape(source.courseName)}. ${anchor('Open on Avenue', `${origin}${draft.address}`)}</p>
@@ -332,7 +329,7 @@ export function parseEvents(raw: unknown, orgUnitId: string): CourseEvent[] {
     .map((event) => ({
       id: idOf(event['CalendarEventId']), orgUnitId, title: text(event['Title']),
       startsAt: text(event['StartDateTime'] ?? event['StartDay']), endsAt: text(event['EndDateTime'] ?? event['EndDay']) || null,
-      isAllDay: event['IsAllDayEvent'] === true, location: text(event['LocationName']), description: typeof event['Description'] === 'string' ? fragment(event['Description']) : rich(event['Description']),
+      isAllDay: event['IsAllDayEvent'] === true, location: text(event['LocationName']), description: typeof event['Description'] === 'string' ? safeHtml(event['Description']) : rich(event['Description']),
       url: text(dict(event['AssociatedEntity'])['Link']) || text(event['CalendarEventViewUrl']),
     }))
     .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.id.localeCompare(b.id));

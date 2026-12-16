@@ -296,18 +296,23 @@ function apiHandlers() {
     find: async ({ course, words, limit, fresh }) => {
       try {
         const found = [];
-        for (const target of await targets(course)) found.push(await avenue.findTopics({ ...lookup(target, fresh), words, manifestFile: userFile(MANIFEST_FILE) }));
+        const wanted = await targets(course);
+        const gaps = await avenue.askEach(wanted, async (target) => {
+          const result = await avenue.findTopics({ ...lookup(target, fresh), words, manifestFile: userFile(MANIFEST_FILE) });
+          found.push(result);
+          return result.gaps;
+        });
         const topics = found.flatMap((result) => result.topics);
         return {
-          scope: course ? 'course' : 'all', course: course ? found[0].course : 'all courses', total: found.reduce((sum, result) => sum + result.total, 0),
-          matched: topics.length, more: Math.max(0, topics.length - limit), skipped: found.reduce((sum, result) => sum + result.skipped, 0), topics: topics.slice(0, limit),
+          scope: course ? 'course' : 'all', course: course ? wanted[0].code : 'all courses', total: found.reduce((sum, result) => sum + result.total, 0),
+          matched: topics.length, more: Math.max(0, topics.length - limit), skipped: found.reduce((sum, result) => sum + result.skipped, 0), topics: topics.slice(0, limit), gaps,
         };
       } catch (error) { return refused(error); }
     },
     get: async ({ ids }) => {
       if (fullPasses > 0) throw new ApiError('A full sync is running, so a download cannot start right now. Try again in a few minutes.', 409);
       const result = await tracked(() => runPass({ only: new Set(ids), pick: downloadPick })).catch((error) => { throw new ApiError(error.message); });
-      return { downloaded: result.downloaded, adopted: result.adopted, alreadyHad: result.have, failed: result.failed, missing: result.missing, saved: result.saved };
+      return { downloaded: result.downloaded, adopted: result.adopted, alreadyHad: result.have, failed: result.failed, missing: result.missing, unknown: result.unknown, saved: result.saved };
     },
     // The text of one item, downloading it first if it is not on disk yet, in pieces an assistant can page through.
     read: async ({ id, offset, maxChars }) => {
@@ -318,6 +323,7 @@ function apiHandlers() {
           const result = await tracked(() => runPass({ only: new Set([id]), pick: downloadPick }));
           if (result.missing.includes(id)) throw new ApiError(`No item ${id}. Ids come from find.`, 404);
           entry = readManifest()?.entries?.[id];
+          if (result.unknown.includes(id)) throw new ApiError(`Avenue had an error for this course, so ${id} could not be looked up. Try again in a few minutes.`, 502);
           if (!(await usable(entry))) throw new ApiError(`${id} could not be downloaded. See avenue log.`, 502);
         }
         if (!extractor.canRead(entry.savedAs)) throw new ApiError(`${path.basename(entry.savedAs)} cannot be read as text. It is saved at ${entry.savedAs}.`, 415);
@@ -383,12 +389,12 @@ function apiHandlers() {
     grades: async ({ course }) => {
       try {
         const courses = [];
-        for (const target of await targets(course)) {
+        const gaps = await avenue.askEach(await targets(course), async (target) => {
           await requireSession();
           const { rows, final, closed } = await avenue.courseGrades({ fetchFn: fetchAvenue, course: target });
           courses.push({ course: target.code, final, closed, items: rows.map((row) => ({ ...row, comment: extractor.htmlToText(row.comment), description: extractor.htmlToText(row.description) })) });
-        }
-        return { courses };
+        });
+        return { courses, gaps };
       } catch (error) { return refused(error); }
     },
     calendar: async ({ course, days, since }) => {
@@ -397,7 +403,7 @@ function apiHandlers() {
         const to = Date.now() + days * 24 * 60 * 60 * 1000;
         const items = [];
         const closed = [];
-        for (const target of await targets(course)) {
+        const gaps = await avenue.askEach(await targets(course), async (target) => {
           await requireSession();
           const events = await avenue.courseEvents({ fetchFn: fetchAvenue, course: target });
           if (!events) closed.push(target.code);
@@ -405,8 +411,8 @@ function apiHandlers() {
             if (Date.parse(event.endsAt || event.startsAt) < from || Date.parse(event.startsAt) > to) continue;
             items.push({ course: target.code, ...event, description: extractor.htmlToText(event.description) });
           }
-        }
-        return { items: items.sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt)), closed };
+        });
+        return { items: items.sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt)), closed, gaps };
       } catch (error) { return refused(error); }
     },
     due: async ({ course, days, fresh }) => {
@@ -414,25 +420,28 @@ function apiHandlers() {
         const now = Date.now();
         const horizon = now + days * 24 * 60 * 60 * 1000;
         const items = [];
-        for (const target of await targets(course)) {
-          for (const deadline of await avenue.courseDeadlines(lookup(target, fresh))) {
+        const gaps = await avenue.askEach(await targets(course), async (target) => {
+          const answer = await avenue.courseDeadlines(lookup(target, fresh));
+          for (const deadline of answer.deadlines) {
             const at = Date.parse(deadline.dueAt);
             if (at >= now && at <= horizon) items.push({ course: target.code, title: deadline.title, dueAt: deadline.dueAt, url: deadline.url || '' });
           }
-        }
-        return { days, items: uniqueDeadlines(items).sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt)) };
+          return answer.gaps;
+        });
+        return { days, items: uniqueDeadlines(items).sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt)), gaps };
       } catch (error) { return refused(error); }
     },
     news: async ({ course, since, limit, fresh }) => {
       try {
         const from = since ? Date.parse(since) : 0;
         const items = [];
-        for (const target of await targets(course)) {
+        const gaps = await avenue.askEach(await targets(course), async (target) => {
           const entry = await avenue.courseCatalog(lookup(target, fresh));
           for (const record of entry.records) if (record.kind === 'announcement' && (Date.parse(record.revision) || 0) >= from) items.push({ id: record.id, course: target.code, title: record.title, date: record.revision });
-        }
+          return entry.gaps;
+        });
         items.sort((a, b) => (Date.parse(b.date) || 0) - (Date.parse(a.date) || 0));
-        return { matched: items.length, more: Math.max(0, items.length - limit), items: items.slice(0, limit) };
+        return { matched: items.length, more: Math.max(0, items.length - limit), items: items.slice(0, limit), gaps };
       } catch (error) { return refused(error); }
     },
     sync: async ({ courses }) => {

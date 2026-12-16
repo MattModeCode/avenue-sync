@@ -54,10 +54,11 @@ async function resolveTarget(root, relative) {
 }
 
 // Publish without replacing a file created during the download, including by another worker.
-async function publish(root, temporary, file, { bytes, sha256 }, index) {
+// A live page never takes over a numbered copy: that one may be the student's, and the next change would overwrite it.
+async function publish(root, temporary, file, { bytes, sha256 }, index, isLive = false) {
   await checkParents(root, file);
   const { dir, name, ext } = path.parse(file);
-  const twin = index?.lookup(path.basename(file), bytes);
+  const twin = isLive ? null : index?.lookup(path.basename(file), bytes);
   if (twin && twin !== file && await safeFile(root, twin, sha256)) return { savedAs: twin, adopted: true };
   for (let n = 1; n < 10000; n += 1) {
     const candidate = n === 1 ? file : path.join(dir, `${name} (${n})${ext}`);
@@ -68,11 +69,11 @@ async function publish(root, temporary, file, { bytes, sha256 }, index) {
         if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) throw error;
         await fsp.copyFile(temporary, candidate, fs.constants.COPYFILE_EXCL);
       }
-      index?.add(candidate, bytes);
+      if (!isLive) index?.add(candidate, bytes);
       return { savedAs: candidate, adopted: false };
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      if (await safeFile(root, candidate, sha256)) return { savedAs: candidate, adopted: true };
+      if ((n === 1 || !isLive) && await safeFile(root, candidate, sha256)) return { savedAs: candidate, adopted: true };
     }
   }
   throw new Error(`No free file name for ${file}`);
@@ -205,21 +206,25 @@ function matchTopics(topics, words = []) {
   return topics.filter((topic) => matches(`${topic.title} ${topic.kind} ${topic.modulePath.join(' ')} ${topic.suggestedFileName || ''}`));
 }
 
+const isServerError = (skip) => skip.reason === 'server-error';
+
 // What a course holds, from the catalog while it is fresh, otherwise crawled from Avenue (and remembered).
+// `gaps` names the parts Avenue had an error for. Such a list is never remembered: it would pass for the whole course.
 // `ensure` runs only when Avenue is actually needed, so a cached answer works with no sign-in at all.
 async function courseCatalog({ fetchFn, course, catalog = null, ensure = async () => {}, kinds, fresh = false, now = () => new Date() }) {
   const wanted = kinds || core.DEFAULT_SETTINGS.kinds;
   const cached = await catalog?.get(course.orgUnitId);
-  if (cached && !fresh && cached.kinds === catalogs.kindsKey(wanted) && catalogs.isFresh(cached.fetchedAt, now().getTime())) return cached;
+  if (cached && !fresh && cached.kinds === catalogs.kindsKey(wanted) && catalogs.isFresh(cached.fetchedAt, now().getTime())) return { ...cached, gaps: [] };
   await ensure();
   const outcome = await newCrawler(fetchFn, { ...core.DEFAULT_SETTINGS, kinds: wanted }).crawlCourse(course);
   const entry = {
     code: course.code, kinds: catalogs.kindsKey(wanted), fetchedAt: now().toISOString(),
     records: catalogs.toRecords(outcome.topics, core.keyOf), skipped: core.countSkips({ [course.orgUnitId]: outcome.skips }),
-    ...(outcome.skips.some((skip) => skip.reason === 'server-error') ? {} : { deadlines: outcome.deadlines, deadlinesAt: now().toISOString() }),
+    deadlines: outcome.deadlines, deadlinesAt: now().toISOString(),
   };
-  await remember(catalog, course.orgUnitId, entry);
-  return entry;
+  const gaps = outcome.skips.filter(isServerError).map((skip) => skip.detail);
+  if (!gaps.length) await remember(catalog, course.orgUnitId, entry);
+  return { ...entry, gaps };
 }
 
 // What a course holds on Avenue, so a person or an agent can choose before anything is downloaded.
@@ -230,6 +235,7 @@ async function findTopics({ course, words = [], manifestFile, ...rest }) {
     course: course.code,
     total: entry.records.length,
     skipped: entry.skipped,
+    gaps: entry.gaps,
     topics: catalogs.matchRecords(entry.records, words).map((record) => ({
       id: record.id, course: course.code, kind: record.kind, title: record.title, module: record.module, revision: record.revision,
       downloaded: manifest.entries[record.id]?.status === 'ok',
@@ -240,11 +246,28 @@ async function findTopics({ course, words = [], manifestFile, ...rest }) {
 // Deadlines only: a lighter crawl than a whole course, remembered for as long as the catalog is fresh.
 async function courseDeadlines({ fetchFn, course, catalog = null, ensure = async () => {}, kinds, fresh = false, now = () => new Date() }) {
   const cached = await catalog?.get(course.orgUnitId);
-  if (cached?.deadlines && !fresh && catalogs.isFresh(cached.deadlinesAt, now().getTime())) return cached.deadlines;
+  if (cached?.deadlines && !fresh && catalogs.isFresh(cached.deadlinesAt, now().getTime())) return { deadlines: cached.deadlines, gaps: [] };
   await ensure();
-  const { deadlines } = await newCrawler(fetchFn, { ...core.DEFAULT_SETTINGS, kinds: kinds || core.DEFAULT_SETTINGS.kinds }).crawlDeadlines(course);
-  await remember(catalog, course.orgUnitId, { code: course.code, deadlines, deadlinesAt: now().toISOString() });
-  return deadlines;
+  const { deadlines, skips } = await newCrawler(fetchFn, { ...core.DEFAULT_SETTINGS, kinds: kinds || core.DEFAULT_SETTINGS.kinds }).crawlDeadlines(course);
+  const gaps = skips.filter(isServerError).map((skip) => skip.detail);
+  if (!gaps.length) await remember(catalog, course.orgUnitId, { code: course.code, deadlines, deadlinesAt: now().toISOString() });
+  return { deadlines, gaps };
+}
+
+// Asks each course in turn. What Avenue could not answer for is returned by name, and the other courses still count.
+// `ask(course)` gives the names of the parts that failed, if any.
+async function askEach(courses, ask) {
+  const gaps = [];
+  for (const course of courses) {
+    try {
+      const parts = (await ask(course)) || [];
+      if (parts.length) gaps.push(`${course.code} (${parts.join(', ')})`);
+    } catch (error) {
+      if (!/failed with (429|5\d\d)/.test(error.message)) throw error;
+      gaps.push(course.code);
+    }
+  }
+  return gaps;
 }
 
 // Marks and calendar events straight from Avenue: they are asked about because they may have just changed.
@@ -295,15 +318,14 @@ async function runAvenueSync(deps) {
       continue;
     }
     if (outcome.skips.length) skips[course.orgUnitId] = outcome.skips;
-    const troubled = outcome.skips.filter((skip) => skip.reason === 'server-error');
-    const closed = outcome.skips.filter((skip) => skip.reason !== 'server-error');
+    const troubled = outcome.skips.filter(isServerError);
+    const closed = outcome.skips.filter((skip) => !isServerError(skip));
     if (troubled.length) unread.add(course.orgUnitId);
-    // The pass already walked the course, so the catalog is refreshed for free.
-    await remember(catalog, course.orgUnitId, {
+    // The pass already walked the course, so the catalog is refreshed for free, unless the walk has a hole in it.
+    if (!troubled.length) await remember(catalog, course.orgUnitId, {
       code: course.code, kinds: catalogs.kindsKey(settings.kinds), fetchedAt: now().toISOString(), records: catalogs.toRecords(outcome.topics, core.keyOf),
       skipped: core.countSkips({ [course.orgUnitId]: outcome.skips }),
-      // A list with a hole in it is not kept as the answer to what is due.
-      ...(troubled.length ? {} : { deadlines: outcome.deadlines, deadlinesAt: now().toISOString() }),
+      deadlines: outcome.deadlines, deadlinesAt: now().toISOString(),
     });
     const plan = core.planCourse(course, outcome.topics, manifest, settings);
     unchanged += plan.unchanged;
@@ -358,7 +380,7 @@ async function runAvenueSync(deps) {
         const previous = manifest.entries[core.keyOf(topic)];
         // A copy the student put elsewhere is never taken for the app's own page: the next change would overwrite it.
         const isOurs = core.isLive(topic.kind) && previous?.sha256 && await safeFile(root, previous.savedAs, previous.sha256);
-        const result = isOurs ? await replaceFile(root, temporary, previous.savedAs) : await publish(root, temporary, file, outcome, core.isLive(topic.kind) ? null : index);
+        const result = isOurs ? await replaceFile(root, temporary, previous.savedAs) : await publish(root, temporary, file, outcome, index, core.isLive(topic.kind));
         if (result.adopted) adopted += 1;
         else downloaded += 1;
         saved.push(result.savedAs);
@@ -383,8 +405,11 @@ async function runAvenueSync(deps) {
   // A targeted pass must not claim the whole course is synced, or a later full sync would trust it.
   if (!only && !failed) for (const course of courses) manifest = core.markCourseSynced(manifest, course.orgUnitId, finishedAt);
   await saveManifest(manifestFile, only || failed ? manifest : { ...manifest, lastSyncedAt: finishedAt });
-  const missing = only ? [...only].filter((id) => !found.has(id) && !unread.has(id.split('/')[0])) : [];
-  return { courses: courses.length, downloaded, adopted, unchanged, failed, skipped: core.countSkips(skips), saved: [...saved, ...have], have: have.length, missing, finishedAt };
+  const absent = only ? [...only].filter((id) => !found.has(id)) : [];
+  const isUnread = (id) => unread.has(id.split('/')[0]);
+  const missing = absent.filter((id) => !isUnread(id));
+  const unknown = absent.filter(isUnread);
+  return { courses: courses.length, downloaded, adopted, unchanged, failed, skipped: core.countSkips(skips), saved: [...saved, ...have], have: have.length, missing, unknown, finishedAt };
 }
 
 function summarize(result) {
@@ -395,4 +420,4 @@ function summarize(result) {
   return `Avenue sync: ${parts.join(', ')} across ${result.courses} course${result.courses === 1 ? '' : 's'}.${tail}`;
 }
 
-module.exports = { AVENUE_ORIGIN, listCourses, resolveCourse, matchTopics, findTopics, courseCatalog, courseDeadlines, courseGrades, courseEvents, runAvenueSync, summarize, resolveTarget, safeFile, loadManifest, saveLoose };
+module.exports = { AVENUE_ORIGIN, listCourses, resolveCourse, matchTopics, findTopics, courseCatalog, courseDeadlines, courseGrades, courseEvents, askEach, runAvenueSync, summarize, resolveTarget, safeFile, loadManifest, saveLoose };

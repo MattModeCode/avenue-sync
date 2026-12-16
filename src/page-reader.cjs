@@ -7,7 +7,7 @@ const LOAD_MS = 30 * 1000;
 const SETTLE_MS = 20 * 1000;
 const POLL_MS = 400;
 const STEADY_POLLS = 4;
-const PATIENT_POLLS = 20; // a frame still blank, or a request still open, after this long without a change is left alone
+const PATIENT_POLLS = 20; // a frame still blank, or a request still open, after this long without a change is not waited for
 const SCRIPT_MS = 5 * 1000;
 
 // Runs inside the page. Walks what is rendered, through shadow roots, slots and same-site frames.
@@ -39,12 +39,12 @@ function collect() {
       if (tag === 'BR') { out += '\n'; return; }
       block = !/^(inline|contents)/.test(style.display) && tag !== 'TD' && tag !== 'TH';
       if (block) out += '\n';
-      const address = node.getAttribute('href') || (/^(IFRAME|VIDEO|AUDIO|SOURCE|EMBED)$/.test(tag) ? node.getAttribute('src') : null);
+      const address = node.getAttribute('href') || (/^(I?FRAME|VIDEO|AUDIO|SOURCE|EMBED)$/.test(tag) ? node.getAttribute('src') : tag === 'OBJECT' ? node.getAttribute('data') : null);
       const label = node.getAttribute('aria-label') || node.getAttribute('title') || '';
       const start = out.length;
       if (tag === 'IMG' && node.alt) out += `[${node.alt}]`;
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag) && node.type !== 'hidden' && node.type !== 'password') out += node.type === 'checkbox' || node.type === 'radio' ? (node.checked ? '[x] ' : '[ ] ') : (tag === 'SELECT' ? (node.selectedOptions[0]?.text || '') : '');
-      else if (tag === 'IFRAME') {
+      else if (/^I?FRAME$/.test(tag)) {
         try {
           const inner = node.contentDocument;
           if (inner) {
@@ -94,19 +94,22 @@ function createPageReader({ openWindow, loadMs = LOAD_MS, sleep = (ms) => new Pr
       let last = null;
       let steady = 0;
       let page;
-      // Text that stands still while the page is fetching something is not the whole page yet.
-      const settled = () => steady >= (page.blank || window.isFetching() ? PATIENT_POLLS : STEADY_POLLS) && until(page);
+      let complete = false;
       // A navigation that was refused or never answered leaves no page, and a script sent to it never comes back.
       if (!window.webContents.getURL()) throw new Error('The page did not open.');
       do {
         page = await within(window.webContents.executeJavaScript(`(${collect.toString()})()`, true), SCRIPT_MS);
+        // The browser's own error page appears a moment after the load has failed.
+        if (page.url.startsWith('chrome-error:')) throw new Error('The page did not open.');
         steady = page.text === last && !page.busy ? steady + 1 : 0;
         last = page.text;
-        if (settled()) break;
+        // Text that stands still while the page is fetching something is not the whole page yet.
+        complete = steady >= STEADY_POLLS && !page.blank && !window.isFetching() && until(page);
+        if (complete || (steady >= PATIENT_POLLS && until(page))) break;
         await sleep(POLL_MS);
       } while (now() < deadline);
       const { busy, blank, ...rest } = page;
-      return { ...rest, complete: settled() };
+      return { ...rest, complete };
     } finally { if (!window.isDestroyed()) window.destroy(); }
   }
   return {

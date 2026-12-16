@@ -251,6 +251,33 @@ function endpointUrl(capability, params, origin = AVENUE_ORIGIN) {
   return `${origin}${expand(spec.template, merged)}`;
 }
 
+// vendor/avenue-core/d2l/html.ts
+var TAGS = new Set("a abbr b blockquote br caption cite code col colgroup dd del div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img ins kbd li mark ol p pre q s samp small span strike strong sub sup table tbody td tfoot th thead tr u ul var math mfrac mi mn mo mover mroot mrow msqrt mstyle msub msubsup msup mtable mtd mtext mtr munder munderover".split(" "));
+var EMBEDS = /* @__PURE__ */ new Set(["iframe", "frame", "embed", "object", "video", "audio", "source"]);
+var ATTRIBUTES = /* @__PURE__ */ new Set(["alt", "title", "colspan", "rowspan", "start", "scope", "lang"]);
+var TOKEN = /<!--[\s\S]*?(?:-->|$)|<(script|style|title|textarea|template)\b[\s\S]*?(?:<\/\1\s*>|$)|<[!?][^>]*>|<(\/?)([a-z][a-z0-9:-]*)((?:[^<>"']|"[^"]*"|'[^']*')*)>|</gi;
+var ATTRIBUTE = /([a-z][a-z-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/gi;
+var LINK = /^(?:https?:|mailto:|\/|#)/i;
+var PICTURE = /^(?:https?:|\/|data:image\/)/i;
+var quoted = (value) => value.replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+function safeHtml(html) {
+  return html.replace(TOKEN, (token, raw, slash, tag, rest) => {
+    if (token === "<") return "&lt;";
+    if (raw !== void 0 || tag === void 0) return "";
+    const name = tag.toLowerCase();
+    const isEmbed = EMBEDS.has(name);
+    if (!isEmbed && !TAGS.has(name)) return "";
+    if (slash === "/") return isEmbed ? "" : `</${name}>`;
+    const given = new Map([...(rest ?? "").matchAll(ATTRIBUTE)].map((match) => [(match[1] ?? "").toLowerCase(), (match[2] ?? match[3] ?? match[4] ?? "").trim()]));
+    if (isEmbed) {
+      const address = given.get("src") ?? given.get("data") ?? "";
+      return LINK.test(address) ? ` <a href="${quoted(address)}">${quoted(given.get("title") || "Embedded content")}</a> ` : "";
+    }
+    const kept = [...given].filter(([key, value]) => ATTRIBUTES.has(key) || key === "href" && name === "a" && LINK.test(value) || key === "src" && name === "img" && PICTURE.test(value));
+    return `<${name}${kept.map(([key, value]) => ` ${key}="${quoted(value)}"`).join("")}>`;
+  }).trim();
+}
+
 // vendor/avenue-core/d2l/wire.ts
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -446,7 +473,7 @@ function parseAnnouncements(raw, orgUnitId, origin) {
       title,
       modulePath: ["Announcements"],
       downloadUrl: null,
-      inlineBody: str(body["Html"]) ?? str(body["Text"]) ?? "",
+      inlineBody: safeHtml(str(body["Html"]) ?? str(body["Text"]) ?? ""),
       revision: str(entry["LastModifiedDate"]) ?? str(entry["CreatedDate"]),
       suggestedFileName: `${title}.html`
     });
@@ -621,7 +648,7 @@ function parsePosts(raw, orgUnitId, forumName, topicName) {
       title: subject,
       modulePath: ["Discussions", forumName, topicName],
       downloadUrl: null,
-      inlineBody: str(message["Html"]) ?? str(message["Text"]) ?? "",
+      inlineBody: safeHtml(str(message["Html"]) ?? str(message["Text"]) ?? ""),
       revision: str(entry["LastEditedDate"]) ?? str(entry["DatePosted"]),
       suggestedFileName: `${subject}.html`
     });
@@ -801,12 +828,11 @@ function objects(raw) {
   return Array.isArray(raw) ? list(raw) : list(dict(raw)["Objects"] ?? dict(raw)["Items"]);
 }
 var escape = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-var fragment = (html) => html.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/<(script|style|title|textarea|template)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, "").replace(/<\/?(?:meta|base|link|html|head|body|plaintext|xmp|noscript)\b[^>]*>/gi, "").trim();
 function rich(value) {
   const outer = dict(value);
   if (outer["IsDisplayed"] === false) return "";
   const inner = isRecord2(outer["Text"]) ? outer["Text"] : outer;
-  const html = fragment(text(inner["Html"]));
+  const html = safeHtml(text(inner["Html"]));
   if (html !== "") return html;
   return text(inner["Text"]) === "" ? "" : `<p>${escape(text(inner["Text"])).replace(/\r?\n/g, "<br>")}</p>`;
 }
@@ -849,7 +875,7 @@ var STYLE = "body{font:15px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem
 function page(source, draft) {
   const origin = source.origin ?? AVENUE_ORIGIN;
   const html = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; form-action 'none'"><base href="${origin}/"><title>${escape(draft.title)}</title><style>${STYLE}</style></head>
+<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; form-action 'none'"><base href="${origin}/"><title>${escape(draft.title)}</title><style>${STYLE}</style></head>
 <body>
 <h1>${escape(draft.title)}</h1>
 <p>${escape(source.courseName)}. ${anchor("Open on Avenue", `${origin}${draft.address}`)}</p>
@@ -1099,7 +1125,7 @@ function parseEvents(raw, orgUnitId) {
     endsAt: text(event["EndDateTime"] ?? event["EndDay"]) || null,
     isAllDay: event["IsAllDayEvent"] === true,
     location: text(event["LocationName"]),
-    description: typeof event["Description"] === "string" ? fragment(event["Description"]) : rich(event["Description"]),
+    description: typeof event["Description"] === "string" ? safeHtml(event["Description"]) : rich(event["Description"]),
     url: text(dict(event["AssociatedEntity"])["Link"]) || text(event["CalendarEventViewUrl"])
   })).sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.id.localeCompare(b.id));
 }
@@ -1221,8 +1247,10 @@ var D2LCrawler = class {
     const ledger = new SkipLedger();
     const deadlines = [];
     const ignored = [];
-    await this.#crawlAssignments(course, ledger, deadlines, ignored, null);
-    deadlines.push(...await this.#crawlDueDates(orgUnitId, ledger, ignored));
+    await this.#guard(ledger, "assignments", () => this.#crawlAssignments(course, ledger, deadlines, ignored, null));
+    await this.#guard(ledger, "due dates", async () => {
+      deadlines.push(...await this.#crawlDueDates(orgUnitId, ledger, ignored));
+    });
     return { topics: [], skips: ledger.entries, deadlines: deadlines.map((item) => this.#withUrl(item)), ignored };
   }
   /** One part of a course. Avenue failing on it is noted and costs only that part; what was found before stays. */
@@ -1405,8 +1433,7 @@ var D2LCrawler = class {
       if (record !== null) topics.push(record);
     };
     for (const folder of parseAssignmentFolders(raw, orgUnitId, this.#origin)) {
-      if (topics === null) await read(folder);
-      else await this.#guard(ledger, `assignment ${folder.name}`, () => read(folder));
+      await this.#guard(ledger, `assignment ${folder.name}`, () => read(folder));
     }
   }
   /** A route a course may not offer: any 4xx means "not here", while a lapsed session still throws. */
