@@ -56,7 +56,7 @@ app.on('second-instance', (_event, argv) => { if (!argv.includes('--hidden')) sh
 // A click in Finder, Spotlight or the Dock on the running app. Right after a hidden launch it can only be a second
 // assistant starting the app at the same moment, which must not raise the window.
 app.on('activate', () => {
-  if (!smokeTest && app.isReady() && settings && !(startedHidden && process.uptime() < HIDDEN_LAUNCH_SETTLE_SECONDS)) showSettings();
+  if (!smokeTest && tray && !(startedHidden && process.uptime() < HIDDEN_LAUNCH_SETTLE_SECONDS)) showSettings();
 });
 
 let tray;
