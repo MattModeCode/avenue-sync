@@ -23,6 +23,7 @@ const PAGES = {
   '/d2l/stuck': () => html('<p>Navbar</p><script>fetch("/d2l/never")</script>'),
   '/d2l/never': () => new Promise(() => {}),
   '/d2l/objects': () => html('<p>Lesson</p><object data="/d2l/le/lti/1/toolLaunch/3"></object><embed src="/d2l/le/lti/1/toolLaunch/4"><object data="/d2l/inner"></object>'),
+  '/d2l/popup': () => html('<p>Still here</p><form id="f" target="_blank" action="/d2l/inner"></form><script>f.submit(); open("/d2l/inner")</script>'),
   '/d2l/broken': () => Response.error(),
   '/d2l/inner': () => html('<p>Inside</p>'),
   '/d2l/away': () => new Response(null, { status: 302, headers: { location: '/d2l/login' } }),
@@ -59,6 +60,7 @@ app.whenReady().then(async () => {
 
   const stuck = await read('/d2l/stuck');
   assert.deepEqual([stuck.text, stuck.complete], ['Navbar', false], 'a page still waiting for something is not complete');
+  assert.equal((await read('/d2l/popup')).text, 'Still here', 'a page cannot replace itself through a new window');
   await assert.rejects(read('/d2l/broken'), /did not open/);
 
   await assert.rejects(read('/d2l/away'), /did not open/);

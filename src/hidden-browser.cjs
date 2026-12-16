@@ -126,6 +126,8 @@ function createHiddenBrowser({ BrowserWindow, session, log = () => {} }) {
   function createPageWindow(partition, allows) {
     const window = hiddenWindow(partition, { title: 'Avenue page' }, (url) => navigationAllowed(url) && allows(url));
     window.webContents.setAudioMuted(true);
+    // Nobody clicks here, so a new window is only ever the page's own doing, and it would replace what is being read.
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     const { id } = window.webContents;
     const open = new Set();
     pageWindows.set(id, { allows, open });

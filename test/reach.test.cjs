@@ -37,7 +37,7 @@ test('only Avenue itself is in reach', () => {
 test('spelling an address differently does not get it past the rules', () => {
   for (const address of ['/d2l/common/dialogs/quickLink/quickLink.d2l?Type=LTI', '/d2l/common/dialogs/quickLink/quickLink.d2l?type=a&type=lti',
     '/d2l//lms/quizzing/user/quiz_take.d2l', '/d2l/lms/discussions/post_delete.d2l', '/d2l/lms/group/group_enroll.d2l',
-    '/d2l/%6cogout/%ff', '/d2l/%256cogout/%25ff', '/d2l/le/lt%69/1/toolLaunch/2/%zz']) assert.notEqual(refusal(address), '', address);
+    '/d2l/%6cogout/%ff', '/d2l/%256cogout/%25ff', '/d2l/le/lt%69/1/toolLaunch/2/%zz', `/d2l/%${'25'.repeat(20000)}`]) assert.notEqual(refusal(address), '', address);
   assert.equal(refusal('/d2l/api/lp/1.63/enrollments/myenrollments/'), '');
   assert.equal(refusal('/content/enforced/1/100%25 done é.pdf'), '');
 });

@@ -253,10 +253,11 @@ function endpointUrl(capability, params, origin = AVENUE_ORIGIN) {
 
 // vendor/avenue-core/d2l/html.ts
 var TAGS = new Set("a abbr b blockquote br caption cite code col colgroup dd del div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img ins kbd li mark ol p pre q s samp small span strike strong sub sup table tbody td tfoot th thead tr u ul var math mfrac mi mn mo mover mroot mrow msqrt mstyle msub msubsup msup mtable mtd mtext mtr munder munderover".split(" "));
+var BLOCKS = /* @__PURE__ */ new Set(["address", "article", "aside", "center", "details", "fieldset", "footer", "form", "header", "main", "nav", "section", "summary"]);
 var EMBEDS = /* @__PURE__ */ new Set(["iframe", "frame", "embed", "object", "video", "audio", "source"]);
 var ATTRIBUTES = /* @__PURE__ */ new Set(["alt", "title", "colspan", "rowspan", "start", "scope", "lang"]);
-var TOKEN = /<!--[\s\S]*?(?:-->|$)|<(script|style|title|textarea|template)\b[\s\S]*?(?:<\/\1\s*>|$)|<[!?][^>]*>|<(\/?)([a-z][a-z0-9:-]*)((?:[^<>"']|"[^"]*"|'[^']*')*)>|</gi;
-var ATTRIBUTE = /([a-z][a-z-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/gi;
+var TOKEN = /<!--[\s\S]*?(?:-->|$)|<(script|style|title|textarea|template)\b[\s\S]*?(?:<\/\1\s*>|$)|<[!?][^<>]*>|<(\/?)([a-z][a-z0-9:-]{0,40})(?![a-z0-9:-])((?:=\s*(?:"[^"]*"|'[^']*')|=(?!\s*["'])|[^<>=])*)>|</gi;
+var ATTRIBUTE = /(?<![a-z-])([a-z][a-z-]{0,40})\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/gi;
 var LINK = /^(?:https?:|mailto:|\/|#)/i;
 var PICTURE = /^(?:https?:|\/|data:image\/)/i;
 var quoted = (value) => value.replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -264,7 +265,7 @@ function safeHtml(html) {
   return html.replace(TOKEN, (token, raw, slash, tag, rest) => {
     if (token === "<") return "&lt;";
     if (raw !== void 0 || tag === void 0) return "";
-    const name = tag.toLowerCase();
+    const name = BLOCKS.has(tag.toLowerCase()) ? "div" : tag.toLowerCase();
     const isEmbed = EMBEDS.has(name);
     if (!isEmbed && !TAGS.has(name)) return "";
     if (slash === "/") return isEmbed ? "" : `</${name}>`;

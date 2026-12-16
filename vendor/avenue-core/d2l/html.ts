@@ -9,12 +9,19 @@ const TAGS = new Set((
   'a abbr b blockquote br caption cite code col colgroup dd del div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img ins kbd li mark ol p pre q s samp small span strike strong sub sup table tbody td tfoot th thead tr u ul var ' +
   'math mfrac mi mn mo mover mroot mrow msqrt mstyle msub msubsup msup mtable mtd mtext mtr munder munderover'
 ).split(' '));
+/** Other blocks become plain ones, so their texts do not run together. */
+const BLOCKS = new Set(['address', 'article', 'aside', 'center', 'details', 'fieldset', 'footer', 'form', 'header', 'main', 'nav', 'section', 'summary']);
 const EMBEDS = new Set(['iframe', 'frame', 'embed', 'object', 'video', 'audio', 'source']);
 const ATTRIBUTES = new Set(['alt', 'title', 'colspan', 'rowspan', 'start', 'scope', 'lang']);
 
-/** Comments, elements whose content is not text, declarations, a whole tag, or a "<" that is none of these. */
-const TOKEN = /<!--[\s\S]*?(?:-->|$)|<(script|style|title|textarea|template)\b[\s\S]*?(?:<\/\1\s*>|$)|<[!?][^>]*>|<(\/?)([a-z][a-z0-9:-]*)((?:[^<>"']|"[^"]*"|'[^']*')*)>|</gi;
-const ATTRIBUTE = /([a-z][a-z-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/gi;
+/**
+ * Every part is bounded or has one way to match, so a hostile text cannot make this slow. As in a browser, a quote
+ * counts only after "=".
+ *
+ * Comments, elements whose content is not text, declarations, a whole tag, or a "<" that is none of these.
+ */
+const TOKEN = /<!--[\s\S]*?(?:-->|$)|<(script|style|title|textarea|template)\b[\s\S]*?(?:<\/\1\s*>|$)|<[!?][^<>]*>|<(\/?)([a-z][a-z0-9:-]{0,40})(?![a-z0-9:-])((?:=\s*(?:"[^"]*"|'[^']*')|=(?!\s*["'])|[^<>=])*)>|</gi;
+const ATTRIBUTE = /(?<![a-z-])([a-z][a-z-]{0,40})\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/gi;
 const LINK = /^(?:https?:|mailto:|\/|#)/i;
 const PICTURE = /^(?:https?:|\/|data:image\/)/i;
 
@@ -25,7 +32,7 @@ export function safeHtml(html: string): string {
   return html.replace(TOKEN, (token: string, raw: string | undefined, slash: string | undefined, tag: string | undefined, rest: string | undefined) => {
     if (token === '<') return '&lt;';
     if (raw !== undefined || tag === undefined) return '';
-    const name = tag.toLowerCase();
+    const name = BLOCKS.has(tag.toLowerCase()) ? 'div' : tag.toLowerCase();
     const isEmbed = EMBEDS.has(name);
     if (!isEmbed && !TAGS.has(name)) return '';
     if (slash === '/') return isEmbed ? '' : `</${name}>`;
