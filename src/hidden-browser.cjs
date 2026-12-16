@@ -23,6 +23,25 @@ function isOnHost(url, host) {
 
 function createHiddenBrowser({ BrowserWindow, session, log = () => {} }) {
   const hardened = new Set();
+  const pageWindows = new Map(); // webContents id -> { allows, open: requests not answered yet }
+
+  // will-navigate does not see a frame's first address, and a course page can hold a frame that launches an outside
+  // tool. A page window's frames keep to the same rules as the page, and only ever GET.
+  function watchPageWindows(partition) {
+    const all = { urls: ['*://*/*'] };
+    partition.webRequest.onBeforeRequest(all, (details, answer) => {
+      const entry = pageWindows.get(details.webContentsId);
+      if (!entry) { answer({}); return; }
+      const isFrame = details.resourceType === 'mainFrame' || details.resourceType === 'subFrame';
+      const isOwnSite = onSite(SITES.avenue, details.url);
+      if (isFrame && (details.method !== 'GET' || (isOwnSite && !entry.allows(details.url)))) { answer({ cancel: true }); return; }
+      entry.open.add(details.id);
+      answer({});
+    });
+    const done = (details) => pageWindows.get(details.webContentsId)?.open.delete(details.id);
+    partition.webRequest.onCompleted(all, done);
+    partition.webRequest.onErrorOccurred(all, done);
+  }
 
   // None of these sites needs camera, microphone, location, devices or notifications, and no page here
   // downloads through the window: Avenue files come through session.fetch,
@@ -37,6 +56,7 @@ function createHiddenBrowser({ BrowserWindow, session, log = () => {} }) {
         event.preventDefault();
         log(`Blocked a download in a background window (${hostOf(item?.getURL?.())}).`, 'error');
       });
+      watchPageWindows(partition);
       hardened.add(name);
     }
     return partition;
@@ -104,6 +124,11 @@ function createHiddenBrowser({ BrowserWindow, session, log = () => {} }) {
   function createPageWindow(partition, allows) {
     const window = hiddenWindow(partition, { title: 'Avenue page' }, (url) => navigationAllowed(url) && allows(url));
     window.webContents.setAudioMuted(true);
+    const { id } = window.webContents;
+    const open = new Set();
+    pageWindows.set(id, { allows, open });
+    window.on('closed', () => pageWindows.delete(id));
+    window.isFetching = () => open.size > 0;
     return window;
   }
 

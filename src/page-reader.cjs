@@ -7,7 +7,8 @@ const LOAD_MS = 30 * 1000;
 const SETTLE_MS = 20 * 1000;
 const POLL_MS = 400;
 const STEADY_POLLS = 4;
-const BLANK_POLLS = 20; // a frame that is still blank after this long is taken as empty
+const PATIENT_POLLS = 20; // a frame still blank, or a request still open, after this long without a change is left alone
+const SCRIPT_MS = 5 * 1000;
 
 // Runs inside the page. Walks what is rendered, through shadow roots, slots and same-site frames.
 /* global document, getComputedStyle, location */
@@ -70,25 +71,35 @@ function collect() {
   };
 }
 
-// openWindow(allows) gives a hidden window on the signed-in session. One page at a time, so an assistant asking for
+function within(promise, ms) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The page did not answer.')), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+// openWindow(allows) gives a hidden window on the signed-in session, with isFetching().
+// One page at a time, so an assistant asking for
 // twenty pages cannot open twenty windows.
-function createPageReader({ openWindow, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now }) {
+function createPageReader({ openWindow, loadMs = LOAD_MS, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now }) {
   let queue = Promise.resolve();
   // until(page) keeps a page open for something that appears late, such as a player's address.
   async function read(url, allows, until = () => true) {
     const window = openWindow(allows);
     try {
       let timer;
-      const late = new Promise((resolve) => { timer = setTimeout(resolve, LOAD_MS); });
+      const late = new Promise((resolve) => { timer = setTimeout(resolve, loadMs); });
       // A frame that never loads must not hide the rest of the page, so a late or aborted load is still read.
       await Promise.race([window.loadURL(url).catch(() => {}), late]).finally(() => clearTimeout(timer));
       const deadline = now() + SETTLE_MS;
       let last = null;
       let steady = 0;
       let page;
-      const settled = () => steady >= (page.blank ? BLANK_POLLS : STEADY_POLLS) && until(page);
+      // Text that stands still while the page is fetching something is not the whole page yet.
+      const settled = () => steady >= (page.blank || window.isFetching() ? PATIENT_POLLS : STEADY_POLLS) && until(page);
+      // A navigation that was refused or never answered leaves no page, and a script sent to it never comes back.
+      if (!window.webContents.getURL()) throw new Error('The page did not open.');
       do {
-        page = await window.webContents.executeJavaScript(`(${collect.toString()})()`, true);
+        page = await within(window.webContents.executeJavaScript(`(${collect.toString()})()`, true), SCRIPT_MS);
         steady = page.text === last && !page.busy ? steady + 1 : 0;
         last = page.text;
         if (settled()) break;

@@ -358,10 +358,11 @@ function apiHandlers() {
         return { searched, skipped, unverified, hits };
       } catch (error) { return refused(error); }
     },
-    // As if the person pressed Sign in. Comes back once it is settled, or as soon as a phone approval is needed.
+    // Asked for by an assistant, not pressed by the person, so it keeps the limits of an automatic sign-in: a page that
+    // tricks an assistant into calling this over and over cannot flood the phone or lock the account.
     signIn: async () => {
       try {
-        const settled = sessions.signInNow('avenue');
+        const settled = sessions.signInForPeer('avenue');
         let stop = () => {};
         const waiting = new Promise((resolve) => { stop = sessions.onChange((_site, status) => { if (status.state === 'waiting-mfa') resolve(); }); });
         await Promise.race([settled, waiting]).finally(() => stop());
@@ -395,14 +396,17 @@ function apiHandlers() {
         const from = since ? Date.parse(since) : Date.now();
         const to = Date.now() + days * 24 * 60 * 60 * 1000;
         const items = [];
+        const closed = [];
         for (const target of await targets(course)) {
           await requireSession();
-          for (const event of await avenue.courseEvents({ fetchFn: fetchAvenue, course: target })) {
+          const events = await avenue.courseEvents({ fetchFn: fetchAvenue, course: target });
+          if (!events) closed.push(target.code);
+          for (const event of events || []) {
             if (Date.parse(event.endsAt || event.startsAt) < from || Date.parse(event.startsAt) > to) continue;
             items.push({ course: target.code, ...event, description: extractor.htmlToText(event.description) });
           }
         }
-        return { items: items.sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt)) };
+        return { items: items.sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt)), closed };
       } catch (error) { return refused(error); }
     },
     due: async ({ course, days, fresh }) => {

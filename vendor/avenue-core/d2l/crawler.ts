@@ -46,6 +46,7 @@ import {
   latestSubmissionDate,
   UNDATED_SUBMISSION,
   toContentTopic,
+  type AssignmentFolder,
   type StructureItem,
 } from './wire.js';
 
@@ -87,13 +88,13 @@ export class D2LCrawler {
     const orgUnitId = course.orgUnitId;
     const ledger = new SkipLedger();
     const topics: Topic[] = [];
-    topics.push(...(await this.#crawlContent(orgUnitId, ledger)));
-    topics.push(...(await this.#crawlAnnouncements(orgUnitId, ledger)));
+    await this.#crawlContent(orgUnitId, ledger, topics);
+    await this.#guard(ledger, 'announcements', async () => { topics.push(...(await this.#crawlAnnouncements(orgUnitId, ledger))); });
     const deadlines: Deadline[] = [];
     const ignored: string[] = [];
-    topics.push(...(await this.#crawlAssignments(course, ledger, deadlines, ignored, true)));
-    deadlines.push(...(await this.#crawlDueDates(orgUnitId, ledger, ignored)));
-    topics.push(...(await this.#crawlDiscussions(course, ledger)));
+    await this.#guard(ledger, 'assignments', async () => { await this.#crawlAssignments(course, ledger, deadlines, ignored, topics); });
+    await this.#guard(ledger, 'due dates', async () => { deadlines.push(...(await this.#crawlDueDates(orgUnitId, ledger, ignored))); });
+    await this.#guard(ledger, 'discussions', async () => { await this.#crawlDiscussions(course, ledger, topics); });
     topics.push(...(await this.#crawlRecords(course, ledger)));
     return {
       topics: topics.filter((topic) => this.#wants(topic.kind)),
@@ -112,9 +113,20 @@ export class D2LCrawler {
     const ledger = new SkipLedger();
     const deadlines: Deadline[] = [];
     const ignored: string[] = [];
-    await this.#crawlAssignments(course, ledger, deadlines, ignored, false);
+    // Here an error is passed on: a list of deadlines with a hole in it would read as "nothing due".
+    await this.#crawlAssignments(course, ledger, deadlines, ignored, null);
     deadlines.push(...(await this.#crawlDueDates(orgUnitId, ledger, ignored)));
     return { topics: [], skips: ledger.entries, deadlines: deadlines.map((item) => this.#withUrl(item)), ignored };
+  }
+
+  /** One part of a course. Avenue failing on it is noted and costs only that part; what was found before stays. */
+  async #guard(ledger: SkipLedger, detail: string, read: () => Promise<void>): Promise<void> {
+    try {
+      await read();
+    } catch (error) {
+      if (!(error instanceof Error) || !/failed with (429|5\d\d)/.test(error.message)) throw error;
+      ledger.note('server-error', detail);
+    }
   }
 
   #source(course: Course): RecordSource {
@@ -146,8 +158,10 @@ export class D2LCrawler {
     return this.#gradeBook(course.orgUnitId, new SkipLedger());
   }
 
-  async readEvents(course: Course): Promise<readonly CourseEvent[]> {
-    return parseEvents(await this.#list('courseEvents', { orgUnitId: course.orgUnitId }, new SkipLedger()), course.orgUnitId);
+  /** Null when the course keeps its calendar closed, which is not the same as an empty one. */
+  async readEvents(course: Course): Promise<readonly CourseEvent[] | null> {
+    const raw = await this.#optional(() => this.#client.fetchList('courseEvents', { orgUnitId: course.orgUnitId }));
+    return raw === UNAVAILABLE ? null : parseEvents(raw, course.orgUnitId);
   }
 
   /** Grades, quizzes, surveys, checklists, the calendar and the outline: one page each, written from D2L's data. */
@@ -155,15 +169,8 @@ export class D2LCrawler {
     const { orgUnitId } = course;
     const source = this.#source(course);
     const found: (Topic | null)[] = [];
-    // One tool with a server error must not cost the course its other pages, and must not write a half-empty one.
     const write = async (kind: Topic['kind'], make: () => Promise<void>): Promise<void> => {
-      if (!this.#wants(kind)) return;
-      try {
-        await make();
-      } catch (error) {
-        if (!(error instanceof Error) || !/failed with (429|5\d\d)/.test(error.message)) throw error;
-        ledger.note('server-error', kind);
-      }
+      if (this.#wants(kind)) await this.#guard(ledger, kind, make);
     };
     await write('grades', async () => {
       const book = await this.#gradeBook(orgUnitId, ledger);
@@ -207,13 +214,13 @@ export class D2LCrawler {
     return (await this.crawlCourse(course)).topics;
   }
 
-  async #crawlContent(orgUnitId: string, ledger: SkipLedger): Promise<Topic[]> {
+  async #crawlContent(orgUnitId: string, ledger: SkipLedger, topics: Topic[]): Promise<void> {
+    // An error on the root is not guarded: a course with no content at all is a course that could not be read.
     const root = await this.#client.fetch('contentRoot', { orgUnitId });
     if (root === UNAVAILABLE) {
       ledger.note('capability-unavailable', 'contentRoot');
-      return [];
+      return;
     }
-    const topics: Topic[] = [];
     // Each root module is resolved through moduleStructure rather than through
     // its own inlined Structure. A topic sitting directly under a top-level
     // module appears there only as a stub with no TopicType and no Url, and
@@ -221,7 +228,6 @@ export class D2LCrawler {
     for (const module of parseRootModules(root, ledger)) {
       await this.#walk(orgUnitId, [module], [], topics, 0, ledger);
     }
-    return topics;
   }
 
   async #walk(
@@ -242,23 +248,15 @@ export class D2LCrawler {
         ledger.note('depth-limit', `module ${item.id}`);
         continue;
       }
-      const structure = await this.#client.fetch('moduleStructure', {
-        orgUnitId,
-        moduleId: item.id,
+      await this.#guard(ledger, `module ${item.title}`, async () => {
+        const structure = await this.#client.fetch('moduleStructure', { orgUnitId, moduleId: item.id });
+        if (structure === UNAVAILABLE) {
+          // The whole subtree under this module is now missing from the crawl.
+          ledger.note('module-unreadable', `module ${item.id}`);
+          return;
+        }
+        await this.#walk(orgUnitId, parseStructure(structure, ledger), [...modulePath, item.title], sink, depth + 1, ledger);
       });
-      if (structure === UNAVAILABLE) {
-        // The whole subtree under this module is now missing from the crawl.
-        ledger.note('module-unreadable', `module ${item.id}`);
-        continue;
-      }
-      await this.#walk(
-        orgUnitId,
-        parseStructure(structure, ledger),
-        [...modulePath, item.title],
-        sink,
-        depth + 1,
-        ledger,
-      );
     }
   }
 
@@ -276,19 +274,19 @@ export class D2LCrawler {
     ledger: SkipLedger,
     deadlines: Deadline[],
     ignored: string[],
-    withTopics: boolean,
-  ): Promise<Topic[]> {
+    /** Null when only the deadlines are wanted. */
+    topics: Topic[] | null,
+  ): Promise<void> {
     const { orgUnitId } = course;
     const raw = await this.#client.fetch('dropboxFolders', { orgUnitId });
     if (raw === UNAVAILABLE) {
       ledger.note('capability-unavailable', 'dropboxFolders');
-      return [];
+      return;
     }
-    const topics: Topic[] = [];
     let teams: ReadonlyMap<string, string> | null = null;
     const details = new Map(objects(raw).map((folder) => [String(folder['Id']), folder]));
-    for (const folder of parseAssignmentFolders(raw, orgUnitId, this.#origin)) {
-      if (withTopics) topics.push(...folder.attachments);
+    const read = async (folder: AssignmentFolder): Promise<void> => {
+      topics?.push(...folder.attachments);
       const submissions = await this.#client.fetch('dropboxSubmissions', {
         orgUnitId,
         folderId: folder.id,
@@ -296,12 +294,13 @@ export class D2LCrawler {
       // Some folders refuse this route and still show the student their submissions on a page.
       const groupSet = String(details.get(folder.id)?.['GroupTypeId'] ?? '');
       if (submissions === UNAVAILABLE && groupSet !== '' && teams === null) {
-        const listed = await this.#optional(() => this.#client.fetchPage(foldersPage(orgUnitId)), /failed with [45]\d\d/);
+        const listed = await this.#optional(() => this.#client.fetchPage(foldersPage(orgUnitId)));
         teams = listed === UNAVAILABLE ? new Map() : parseTeams(listed, raw);
       }
-      const groupId = teams?.get(groupSet) ?? '0';
-      const page = submissions === UNAVAILABLE
-        ? await this.#optional(() => this.#client.fetchPage(historyAddress(orgUnitId, folder.id, groupId)), /failed with [45]\d\d/) : UNAVAILABLE;
+      const groupId = groupSet === '' ? '0' : (teams?.get(groupSet) ?? null);
+      // Without a team there is no history to ask for, and Avenue answers such a request with an error.
+      const page = submissions === UNAVAILABLE && groupId !== null
+        ? await this.#optional(() => this.#client.fetchPage(historyAddress(orgUnitId, folder.id, groupId))) : UNAVAILABLE;
       const history = typeof page === 'string' ? parseHistoryFiles(page, orgUnitId, folder.id, folder.name, this.#origin) : [];
       if (submissions === UNAVAILABLE && page === UNAVAILABLE) {
         ledger.note('capability-unavailable', `dropboxSubmissions folder ${folder.id}`);
@@ -320,22 +319,26 @@ export class D2LCrawler {
       } else {
         ignored.push(`${folder.name} (assignment folder with no due date)`);
       }
-      if (!withTopics) continue;
+      if (topics === null) return;
       if (submissions !== UNAVAILABLE) topics.push(...parseSubmissions(submissions, orgUnitId, folder.id, folder.name, this.#origin));
       topics.push(...history.map((item) => item.topic));
-      const record = assignmentTopic(this.#source(course), details.get(folder.id) ?? {}, submissions === UNAVAILABLE ? null : submissions, groupId,
+      const record = assignmentTopic(this.#source(course), details.get(folder.id) ?? {}, submissions === UNAVAILABLE ? null : submissions, groupId ?? '0',
         history.map((item) => ({ name: item.topic.title, url: item.topic.downloadUrl ?? '', submittedAt: item.submittedAt })));
       if (record !== null) topics.push(record);
+    };
+    for (const folder of parseAssignmentFolders(raw, orgUnitId, this.#origin)) {
+      // A page written without its submissions would replace one that has them, so an error leaves the folder alone.
+      if (topics === null) await read(folder);
+      else await this.#guard(ledger, `assignment ${folder.name}`, () => read(folder));
     }
-    return topics;
   }
 
   /** A route a course may not offer: any 4xx means "not here", while a lapsed session still throws. */
-  async #optional<T>(ask: () => Promise<T>, tolerated: RegExp = /failed with 4(?!29)\d\d/): Promise<T | typeof UNAVAILABLE> {
+  async #optional<T>(ask: () => Promise<T>): Promise<T | typeof UNAVAILABLE> {
     try {
       return await ask();
     } catch (error) {
-      if (error instanceof Error && tolerated.test(error.message)) return UNAVAILABLE;
+      if (error instanceof Error && /failed with 4(?!29)\d\d/.test(error.message)) return UNAVAILABLE;
       throw error;
     }
   }
@@ -361,14 +364,13 @@ export class D2LCrawler {
     return found;
   }
 
-  async #crawlDiscussions(course: Course, ledger: SkipLedger): Promise<Topic[]> {
+  async #crawlDiscussions(course: Course, ledger: SkipLedger, topics: Topic[]): Promise<void> {
     const { orgUnitId } = course;
     const raw = await this.#client.fetch('discussionForums', { orgUnitId });
     if (raw === UNAVAILABLE) {
       ledger.note('capability-unavailable', 'discussionForums');
-      return [];
+      return;
     }
-    const topics: Topic[] = [];
     const forums = new Map(objects(raw).map((forum) => [String(forum['ForumId'] ?? forum['Id']), forum]));
     for (const forum of parseForums(raw)) {
       const rawTopics = await this.#client.fetch('discussionTopics', {
@@ -395,6 +397,5 @@ export class D2LCrawler {
         topics.push(...parsePosts(posts, orgUnitId, forum.name, discussion.name));
       }
     }
-    return topics;
   }
 }

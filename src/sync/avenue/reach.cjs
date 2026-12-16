@@ -15,11 +15,11 @@ const REFUSED = [
   [/soaptoken|\/d2l\/lp\/auth|\/oauth|\/d2l\/auth\/|xsrf|\/ipsis\//, 'it hands out sign-in tokens'],
   [/\/lti\b|\/lti\/|\/ltilaunch|\/remoteplugins?\/|\/openlti/, 'it launches an outside tool'],
   [/quiz_start|quiz_attempt|\/attempt\/|\/attempts?\/(new|start|create)/, 'it could start an attempt'],
-  [/\/(delete|remove|impersonat)|\/(un)?enroll?\b|\/selfregistration/, 'it changes something'],
+  [/[/_-](delete|remove|impersonat)|[/_-](un)?enroll?\b|\/selfregistration/, 'it changes something'],
 ];
 const REFUSED_QUERY = [
   [(query) => [...query.keys()].some((key) => /^d2l_(action|actionparam|hitcode|rf)$/i.test(key)), 'it submits a form'],
-  [(query) => /^lti/i.test(query.get('type') || ''), 'it launches an outside tool'],
+  [(query) => [...query].some(([key, value]) => /^type$/i.test(key) && /^\s*lti/i.test(value)), 'it launches an outside tool'],
 ];
 
 // Decoded until it stops changing, so %2564elete cannot hide a word from the rules.
@@ -39,7 +39,7 @@ function refusal(value) {
   let url;
   try { url = new URL(value, ORIGIN); } catch { return 'that is not an address'; }
   if (url.origin !== ORIGIN || url.username || url.password) return 'only avenue.cllmcmaster.ca can be read';
-  const path = decoded(url.pathname).toLowerCase();
+  const path = decoded(url.pathname).toLowerCase().replace(/\/{2,}/g, '/');
   if (/\\|\/\.\.?(\/|$)|[\u0000-\u001f]/.test(path)) return 'that is not an address';
   if (!AREAS.some((area) => area.test(path))) return 'only /d2l/ and /content/ can be read';
   if (path.startsWith('/content/')) return ''; // plain course files, whatever they are called

@@ -159,13 +159,67 @@ test('when marks are refused, nothing claims there is no grade yet', async () =>
   assert.deepEqual(await a.courseGrades({ ...fake(closed), course }), { rows: [], final: '', closed: true });
 });
 
-test('a tool with a server error costs neither the course nor its other pages', async () => {
+const lines = [];
+const asLog = { log: (text, kind) => lines.push([kind, text]) };
+for (const [tool, gone, kept] of [['surveys/', 'survey/survey-40', 'grades/grades'], ['quizzes/', 'quiz/quiz-30', 'calendar/calendar'], ['news/', null, 'grades/grades'],
+  ['dropbox/folders/', 'assignment/dropbox-20', 'quiz/quiz-30'], ['discussions/forums/', null, 'grades/grades'], ['content/modules/1/structure/', 'video/12', 'grades/grades'], ['grades/', 'grades/grades', 'video/12']]) {
+  test(`a server error on ${tool} costs the course only that part, and is named in the log`, async () => {
+    const dir = temp();
+    lines.length = 0;
+    const result = await pass(dir, { [`le/1.99/100/${tool}`]: 500 }, asLog);
+    assert.equal(result.failed, 0);
+    if (gone) assert.equal(entries(dir)[`100/${gone}`], undefined);
+    assert.ok(entries(dir)[`100/${kept}`]);
+    assert.ok(lines.some(([kind, text]) => kind === 'error' && /Avenue's side/.test(text)));
+  });
+}
+
+test('an id that a server error hid is not reported as missing', async () => {
   const dir = temp();
-  const result = await pass(dir, { 'le/1.99/100/surveys/': 500 });
-  assert.equal(result.failed, 0);
-  assert.equal(result.skipped, (await pass(temp())).skipped + 1);
-  assert.equal(entries(dir)['100/survey/survey-40'], undefined);
-  assert.ok(entries(dir)['100/grades/grades']);
+  const only = new Set(['100/survey/survey-40']);
+  assert.deepEqual((await pass(dir, { 'le/1.99/100/surveys/': 500 }, { only })).missing, []);
+  assert.deepEqual((await pass(dir, { 'le/1.99/100/surveys/': { Objects: [] } }, { only })).missing, [...only]);
+});
+
+test('a page that has the submissions is not replaced by one without them', async () => {
+  const dir = temp();
+  const route = 'le/1.99/100/dropbox/folders/20/submissions/';
+  await pass(dir);
+  const before = textOf(dir, '100/assignment/dropbox-20');
+  await pass(dir, { [route]: 503 });
+  assert.equal(textOf(dir, '100/assignment/dropbox-20'), before);
+});
+
+test('a copy the student filed elsewhere is never updated', async () => {
+  const dir = temp();
+  const root = path.join(dir, 'files');
+  const { buildIndex } = require('../src/app/dedupe.cjs');
+  await pass(dir);
+  const kept = path.join(root, 'My backup', 'Grades.html');
+  fs.mkdirSync(path.dirname(kept));
+  fs.renameSync(entries(dir)['100/grades/grades'].savedAs, kept);
+  const original = fs.readFileSync(kept, 'utf8');
+  await pass(dir, {}, { index: await buildIndex(root) });
+  assert.notEqual(entries(dir)['100/grades/grades'].savedAs, kept);
+  await pass(dir, { 'le/1.99/100/grades/values/myGradeValues/': [{ GradeObjectIdentifier: '6', GradeObjectType: 1, DisplayedGrade: '1 %' }] }, { index: await buildIndex(root) });
+  assert.equal(fs.readFileSync(kept, 'utf8'), original);
+});
+
+test('an instructor\'s HTML cannot hide the rest of a page or run on it', async () => {
+  const dir = temp();
+  const folder = { Id: 20, Name: 'Lab <b>1</b>', CustomInstructions: rich('<p>Build it.</p><script>alert(1)</script><!-- not closed'), LinkAttachments: [{ LinkName: 'Bad', Href: 'javascript:alert(1)' }], Assessment: {} };
+  await pass(dir, { 'le/1.99/100/dropbox/folders/': [folder] });
+  const page = fs.readFileSync(entries(dir)['100/assignment/dropbox-20'].savedAs, 'utf8');
+  assert.match(page, /script-src 'none'/);
+  assert.match(page, /Lab &lt;b&gt;1&lt;\/b&gt;/);
+  assert.doesNotMatch(page, /<script|<!--|href="javascript/);
+  assert.match(htmlToText(page), /Build it[\s\S]*Tidy/);
+});
+
+test('a closed calendar is told apart from an empty one', async () => {
+  const [course] = await a.listCourses(fake().fetchFn);
+  assert.equal(await a.courseEvents({ ...fake({ 'le/1.99/100/calendar/events/': 403 }), course }), null);
+  assert.deepEqual(await a.courseEvents({ ...fake({ 'le/1.99/100/calendar/events/': [] }), course }), []);
 });
 
 test('a course that cannot be read is a failure, and the others still sync', async () => {
@@ -194,7 +248,7 @@ test('a video is fetched only from the media host its player names', async () =>
   const media = 'https://content.ca-central-1.content-service.brightspace.com/a/video/b/source.mp4?Expires=1';
   const asked = [];
   const pagesWith = (links) => createPages({
-    fetchAvenue: async () => new Response(''), store: async () => {}, scratch: temp(), fetchMedia: async (url) => { asked.push(url); return new Response('film'); },
+    fetchAvenue: async (url) => { const page = new Response(''); Object.defineProperty(page, 'url', { value: url }); return page; }, store: async () => {}, scratch: temp(), fetchMedia: async (url) => { asked.push(url); return new Response('film'); },
     reader: { read: async () => ({ title: '', url: '', text: '', links, complete: true }) },
   });
   const topic = `${ORIGIN}/d2l/le/lessons/100/topics/12`;

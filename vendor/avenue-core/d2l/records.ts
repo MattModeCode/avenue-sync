@@ -27,12 +27,16 @@ export function objects(raw: unknown): Dict[] {
 const escape = (value: string): string =>
   value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+/** An instructor's HTML, without what could hide the rest of the page, replace it or run on it. */
+const fragment = (html: string): string =>
+  html.replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/<(script|style|title|textarea|template)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, '').replace(/<\/?(?:meta|base|link|html|head|body|plaintext|xmp|noscript)\b[^>]*>/gi, '').trim();
+
 /** D2L's rich text: { Html, Text }, sometimes one level down under Text, with its own "shown to students" switch. */
 function rich(value: unknown): string {
   const outer = dict(value);
   if (outer['IsDisplayed'] === false) return '';
   const inner = isRecord(outer['Text']) ? outer['Text'] : outer;
-  const html = text(inner['Html']);
+  const html = fragment(text(inner['Html']));
   if (html !== '') return html;
   return text(inner['Text']) === '' ? '' : `<p>${escape(text(inner['Text'])).replace(/\r?\n/g, '<br>')}</p>`;
 }
@@ -59,7 +63,7 @@ const date = (value: unknown): string => {
 const section = (heading: string, body: string): string => (body === '' ? '' : `<h2>${escape(heading)}</h2>\n${body}\n`);
 const facts = (rows: readonly (readonly [string, string | null])[]): string =>
   rows.filter(([, value]) => value !== null && value !== '').map(([name, value]) => `<p><b>${escape(name)}:</b> ${escape(value ?? '')}</p>`).join('\n');
-const anchor = (label: string, url: string): string => `<a href="${escape(url)}">${escape(label === '' ? url : label)}</a>`;
+const anchor = (label: string, url: string): string => !/^(https?:\/)?\//i.test(url) ? escape(`${label} ${url}`.trim()) : `<a href="${escape(url)}">${escape(label === '' ? url : label)}</a>`;
 const bullets = (items: readonly string[]): string => (items.length === 0 ? '' : `<ul>\n${items.map((item) => `<li>${item}</li>`).join('\n')}\n</ul>`);
 /** Cells are HTML already. */
 const table = (head: readonly string[], rows: readonly (readonly string[])[]): string =>
@@ -86,7 +90,7 @@ const STYLE = 'body{font:15px/1.5 system-ui,sans-serif;max-width:60rem;margin:2r
 function page(source: RecordSource, draft: Draft): Topic {
   const origin = source.origin ?? AVENUE_ORIGIN;
   const html = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><base href="${origin}/"><title>${escape(draft.title)}</title><style>${STYLE}</style></head>
+<html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; form-action 'none'"><base href="${origin}/"><title>${escape(draft.title)}</title><style>${STYLE}</style></head>
 <body>
 <h1>${escape(draft.title)}</h1>
 <p>${escape(source.courseName)}. ${anchor('Open on Avenue', `${origin}${draft.address}`)}</p>
@@ -328,7 +332,7 @@ export function parseEvents(raw: unknown, orgUnitId: string): CourseEvent[] {
     .map((event) => ({
       id: idOf(event['CalendarEventId']), orgUnitId, title: text(event['Title']),
       startsAt: text(event['StartDateTime'] ?? event['StartDay']), endsAt: text(event['EndDateTime'] ?? event['EndDay']) || null,
-      isAllDay: event['IsAllDayEvent'] === true, location: text(event['LocationName']), description: typeof event['Description'] === 'string' ? event['Description'].trim() : rich(event['Description']),
+      isAllDay: event['IsAllDayEvent'] === true, location: text(event['LocationName']), description: typeof event['Description'] === 'string' ? fragment(event['Description']) : rich(event['Description']),
       url: text(dict(event['AssociatedEntity'])['Link']) || text(event['CalendarEventViewUrl']),
     }))
     .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.id.localeCompare(b.id));
