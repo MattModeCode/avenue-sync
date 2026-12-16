@@ -256,7 +256,7 @@ var TAGS = new Set("a abbr b blockquote br caption cite code col colgroup dd del
 var BLOCKS = /* @__PURE__ */ new Set(["address", "article", "aside", "center", "details", "fieldset", "footer", "form", "header", "main", "nav", "section", "summary"]);
 var EMBEDS = /* @__PURE__ */ new Set(["iframe", "frame", "embed", "object", "video", "audio", "source"]);
 var ATTRIBUTES = /* @__PURE__ */ new Set(["alt", "title", "colspan", "rowspan", "start", "scope", "lang"]);
-var TOKEN = /<!--[\s\S]*?(?:-->|$)|<(script|style|title|textarea|template)\b[\s\S]*?(?:<\/\1\s*>|$)|<[!?][^<>]*>|<(\/?)([a-z][a-z0-9:-]{0,40})(?![a-z0-9:-])((?:=\s*(?:"[^"]*"|'[^']*')|=(?!\s*["'])|[^<>=])*)>|</gi;
+var TOKEN = /<!--[\s\S]*?(?:-->|$)|<(script|style|title|textarea|template)\b[\s\S]*?(?:<\/\1\s*>|$)|<[!?][^<>]*>|<(\/?)([a-z][a-z0-9:-]{0,40})(?![a-z0-9:-])((?:=\s*(?:"[^"<]*"|'[^'<]*')|=(?!\s*["'])|[^<>=])*)>|</gi;
 var ATTRIBUTE = /(?<![a-z-])([a-z][a-z-]{0,40})\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/gi;
 var LINK = /^(?:https?:|mailto:|\/|#)/i;
 var PICTURE = /^(?:https?:|\/|data:image\/)/i;

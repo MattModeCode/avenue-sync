@@ -375,7 +375,7 @@ test('every page the app writes is updated in place, a discussion topic included
 
 test('a hostile post cannot hold up the app, and stray quotes or blocks lose no words', async () => {
   const size = 200000;
-  const hostile = [`<${'a'.repeat(size)}`, `<p ${'a'.repeat(size)}>`, '<!'.repeat(size), '<a ="'.repeat(size / 4), `<a ="'`.repeat(size / 4), `<p${' '.repeat(size)}`, `<p a${' '.repeat(size)}b>`, '<script></script '.repeat(size / 8)];
+  const hostile = [`<${'a'.repeat(size)}`, `<p ${'a'.repeat(size)}>`, '<!'.repeat(size), `<p ${'="<p " '.repeat(size / 8)}`, `<p ${"='<p ' ".repeat(size / 8)}`, '<a ="'.repeat(size / 4), `<a ="'`.repeat(size / 4), `<p${' '.repeat(size)}`, `<p a${' '.repeat(size)}b>`, '<script></script '.repeat(size / 8)];
   const posts = hostile.map((html, index) => ({ Id: index + 1, Title: `Post ${index}`, Body: rich(html), CreatedDate: '2026-09-01T00:00:00Z' }));
   const words = '<img alt="24" monitor"> Exam moved to <a title="x" y">Friday</a><section>One</section><section>Two</section>';
   const dir = temp();
