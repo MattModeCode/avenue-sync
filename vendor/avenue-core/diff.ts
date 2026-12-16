@@ -56,7 +56,8 @@ export function plannedPath(course: Course, topic: Topic, root: string): string 
 
 /** Pages this crawler writes from live data. A change updates the same file instead of adding a second one. */
 const LIVE_KINDS: ReadonlySet<TopicKind> = new Set<TopicKind>(['assignment', 'grades', 'quiz', 'survey', 'checklist', 'calendar', 'overview']);
-export const isLive = (kind: TopicKind): boolean => LIVE_KINDS.has(kind);
+export const isLive = (topic: Topic): boolean =>
+  LIVE_KINDS.has(topic.kind) || (topic.kind === 'discussion' && topic.id.startsWith('topic-')); // a topic's description, not a post
 
 /**
  * Where one topic lands under the download root: `_media/<bucket>/<file>` for anything classified as
@@ -126,7 +127,7 @@ export function planCourse(
 
     // Re-use the path we already assigned so a retry overwrites rather than duplicates.
     const path =
-      existing !== undefined && (isLive(topic.kind) || existing.revision === topic.revision)
+      existing !== undefined && (isLive(topic) || existing.revision === topic.revision)
         ? existing.path
         : uniquePath(plannedPathForSettings(course, topic, settings), taken);
     taken.add(path);

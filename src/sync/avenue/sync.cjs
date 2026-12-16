@@ -379,8 +379,8 @@ async function runAvenueSync(deps) {
           : await downloadTo({ fetchFn: topic.kind === 'video' ? openMedia : fetchFn, url: topic.downloadUrl, file, temporary, sleep, root });
         const previous = manifest.entries[core.keyOf(topic)];
         // A copy the student put elsewhere is never taken for the app's own page: the next change would overwrite it.
-        const isOurs = core.isLive(topic.kind) && previous?.sha256 && await safeFile(root, previous.savedAs, previous.sha256);
-        const result = isOurs ? await replaceFile(root, temporary, previous.savedAs) : await publish(root, temporary, file, outcome, index, core.isLive(topic.kind));
+        const isOurs = core.isLive(topic) && previous?.sha256 && await safeFile(root, previous.savedAs, previous.sha256);
+        const result = isOurs ? await replaceFile(root, temporary, previous.savedAs) : await publish(root, temporary, file, outcome, index, core.isLive(topic));
         if (result.adopted) adopted += 1;
         else downloaded += 1;
         saved.push(result.savedAs);

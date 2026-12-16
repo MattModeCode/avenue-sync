@@ -1853,7 +1853,7 @@ function plannedPath(course, topic, root) {
   }
 }
 var LIVE_KINDS = /* @__PURE__ */ new Set(["assignment", "grades", "quiz", "survey", "checklist", "calendar", "overview"]);
-var isLive = (kind) => LIVE_KINDS.has(kind);
+var isLive = (topic) => LIVE_KINDS.has(topic.kind) || topic.kind === "discussion" && topic.id.startsWith("topic-");
 function plannedPathRouted(course, topic) {
   const name = safeDownloadName(topic.suggestedFileName ?? topic.title);
   const route = classifyTopic(topic, course);
@@ -1883,7 +1883,7 @@ function planCourse(course, topics, manifest, settings) {
     }
     const existing = manifest.entries[key];
     if (existing !== void 0) retrying += 1;
-    const path = existing !== void 0 && (isLive(topic.kind) || existing.revision === topic.revision) ? existing.path : uniquePath(plannedPathForSettings(course, topic, settings), taken);
+    const path = existing !== void 0 && (isLive(topic) || existing.revision === topic.revision) ? existing.path : uniquePath(plannedPathForSettings(course, topic, settings), taken);
     taken.add(path);
     planned.push({ topic, path });
   }
