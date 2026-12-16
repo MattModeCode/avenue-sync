@@ -27,7 +27,8 @@ const MINUTE_MS = 60 * 1000;
 const KEEP_ALIVE_MS = 10 * MINUTE_MS;
 const FIRST_RETRY_MS = 15 * MINUTE_MS;
 const LATER_RETRY_MS = 30 * MINUTE_MS;
-// Automatic sign-ins may buzz a phone for approval, so every one of them waits for the day.
+// Automatic sign-ins may buzz a phone for approval, so every one of them waits for the day. At night the saved Microsoft
+// session is tried once, with no password typed; if Microsoft wants more than that, it waits too.
 const DAY_STARTS_HOUR = 8;
 const DAY_ENDS_HOUR = 23;
 const QUIET_DETAIL = `Signs in again at ${DAY_STARTS_HOUR}:00.`;
@@ -141,6 +142,7 @@ function createSessionManager(deps) {
   let backoffWrites = Promise.resolve();
   let blockWrites = Promise.resolve();
   let pendingWrites = Promise.resolve();
+  let quietSpent = {}; // site -> when the next day starts, once tonight's try on the saved Microsoft session has failed
   let stuck = {}; // site -> why automatic sign-in stopped: SignIn finished but the server still said signed out
   // account -> the last sign-in run that finished. Waiters compare seq to learn whether one ran while they waited.
   let lastRun = { mcmaster: { seq: 0, ok: false, detail: '' } };
@@ -349,7 +351,7 @@ function createSessionManager(deps) {
     if (isBlocked(accountFor(site))) { markBlocked(site); return true; }
     if (!automatic) return false;
     if (stuck[site]) { markBlocked(site); return true; }
-    if (quietHours()) { setStatus(site, { state: 'signed-out', detail: QUIET_DETAIL, mfaNumber: '' }); return true; }
+    if (quietHours() && (now() < (quietSpent[site] || 0) || !retryDue(accountFor(site)))) { setStatus(site, { state: 'signed-out', detail: QUIET_DETAIL, mfaNumber: '' }); return true; }
     return !retryDue(accountFor(site));
   }
 
@@ -489,7 +491,13 @@ function createSessionManager(deps) {
       if (followOn && (await probe(site)) === 'signed-in') return true;
       if (refuses(site, automatic())) return false;
       // A follow-on never types the password or asks the phone: one burst asks at most once.
-      return signInRun(site, { ssoOnly: followOn });
+      if (followOn || !automatic() || !quietHours()) return signInRun(site, { ssoOnly: followOn });
+      // Spent before it runs: whatever happens, a night has one try.
+      quietSpent = { ...quietSpent, [site]: nextDaytime(now()) };
+      const ok = await signInRun(site, { ssoOnly: true });
+      if (ok) quietSpent = without(quietSpent, site);
+      else if (stored(site).state === 'signed-out') setStatus(site, { detail: QUIET_DETAIL });
+      return ok;
     });
   }
 

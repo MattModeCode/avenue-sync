@@ -7,7 +7,7 @@
 
 ![Avenue Sync checking five courses, downloading new items and switching to the night theme](docs/sync.gif)
 
-*The desktop app with sample courses and simulated sync progress. The screenshots show this branch. The v1.0.0 installers use the earlier interface.*
+*The desktop app with sample courses and simulated sync progress.*
 
 ## Get started
 
@@ -37,6 +37,21 @@ The builds lack a paid developer signature. On first launch, macOS may ask for a
   </tr>
 </table>
 
+## What it covers
+
+| On Avenue | What you get |
+| --- | --- |
+| Content | Files, pages, links and recorded videos, in their module folders |
+| Grades | One page per course with every item, mark, weight and comment |
+| Assignments | Instructions, rubric, score, feedback and your submitted files |
+| Quizzes, surveys, checklists | Details and dates (the app never opens an attempt) |
+| Announcements, discussions, calendar | Posts and their attachments, plus every event |
+| Course overview | The introduction and an outline of everything in Content, with links |
+
+These pages update in place when something changes on Avenue. Any other Avenue page, such as class progress or your groups, can be read or saved by its address with `avenue page` and `avenue save`. A tool your instructor has switched off stays closed, and **Activity** names it.
+
+Videos can be large. Switch off **Videos** under **Sync settings** to leave them out.
+
 ## Connect an assistant
 
 Open **AI connections** and choose **Connect** beside Codex, Claude Code or Claude Desktop. Restart the client or start a new session, then try this request.
@@ -47,9 +62,10 @@ Open **AI connections** and choose **Connect** beside Codex, Claude Code or Clau
 
 | Task | MCP tools |
 | --- | --- |
-| Check sign-in, courses and recent activity | `avenue_status`, `avenue_courses`, `avenue_log` |
+| Check sign-in, courses and recent activity | `avenue_status`, `avenue_signin`, `avenue_courses`, `avenue_log` |
 | Search titles, read an item or search local text | `avenue_find`, `avenue_read`, `avenue_grep` |
-| Check deadlines and announcements | `avenue_due`, `avenue_news` |
+| Check grades, deadlines, events and announcements | `avenue_grades`, `avenue_due`, `avenue_calendar`, `avenue_news` |
+| Read or save any Avenue page by its address | `avenue_page`, `avenue_save` |
 | Download selected items or list saved files | `avenue_get`, `avenue_files` |
 | Start a sync or change the background schedule | `avenue_sync`, `avenue_auto` |
 
@@ -66,6 +82,9 @@ avenue read 100/file/10
 avenue get 100/file/10
 avenue grep midterm
 avenue due --days 7
+avenue grades "MATH 1ZA3"
+avenue calendar --days 7
+avenue page "/d2l/home"
 avenue news --fresh
 avenue sync --course "MATH 1ZA3" --wait
 ```
@@ -76,6 +95,7 @@ Title searches use a 15-minute cache. Add `--fresh` for a new lookup or `--json`
 
 - The desktop app holds your McMaster session and saves the password using operating-system encryption. The command connects over loopback with a per-launch token. Other programs running under your OS account may access local data.
 - Course files, the course index and extracted text stay on your computer. Material returned to a connected assistant may be sent to its provider. Keep private paths, course content and logs out of public issues.
+- Everything is read-only on Avenue. The app refuses addresses that start a quiz attempt, submit a form, launch an outside tool or sign you out. Opening a page or file can still count as a visit, and a feedback page is marked as read, as in a browser.
 - Sync preserves existing files. It reuses matching contents and saves different versions under numbered names. Missing items can download again. After upgrading from v1.0.0, **Sync now** fetches older items once to verify them before local text search. Reading a single item verifies just that item.
 - **Account → Sign out and forget account** clears the saved sign-in, index, text cache and sync preferences. Downloaded files and assistant registrations remain.
 

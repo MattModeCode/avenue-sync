@@ -48,10 +48,10 @@ function bodyStream(message, stop) {
 }
 
 // Returns fetch(partitionSession, url, init) → Response with url and redirected set. init.signal aborts the
-// request, and the body too while it is still being read.
+// request, and the body too while it is still being read. init.mayFollow(url) can stop a redirect before it is followed.
 function createNetFetch(net) {
   return function netFetch(session, url, init = {}) {
-    const { method = 'GET', headers = {}, body, signal } = init;
+    const { method = 'GET', headers = {}, body, signal, mayFollow = () => true } = init;
     return new Promise((resolve, reject) => {
       if (signal?.aborted) { reject(abortError(signal)); return; }
       let finalUrl = String(url);
@@ -69,10 +69,19 @@ function createNetFetch(net) {
       const fail = (error) => { cleanup(); stop(); reject(error); };
       const entries = headers instanceof Headers ? Object.fromEntries(headers) : headers;
       for (const [name, value] of Object.entries(entries)) request.setHeader(name, value);
-      request.on('redirect', (_status, _method, redirectUrl) => {
+      request.on('redirect', (status, _method, redirectUrl) => {
         hops += 1;
         if (hops > MAX_REDIRECTS) { fail(new TypeError('Too many redirects.')); return; }
         finalUrl = redirectUrl;
+        if (!mayFollow(redirectUrl)) {
+          // The caller learns where the address leads; the request, with its cookies, never goes there.
+          cleanup(); stop();
+          const response = new Response(null, { status });
+          Object.defineProperty(response, 'url', { value: finalUrl });
+          Object.defineProperty(response, 'redirected', { value: true });
+          resolve(response);
+          return;
+        }
         request.followRedirect();
       });
       request.on('response', (message) => {

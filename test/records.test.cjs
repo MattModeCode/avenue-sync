@@ -1,0 +1,216 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const a = require('../src/sync/avenue/sync.cjs');
+const { createPages } = require('../src/app/pages.cjs');
+const { htmlToText, htmlLinks } = require('../src/app/extract.cjs');
+const { validate } = require('../src/app/settings.cjs');
+
+// One invented course with every tool switched on. `routes` replaces or adds answers; a number is a status.
+const ORIGIN = 'https://avenue.cllmcmaster.ca';
+const rich = (html) => ({ Text: '', Html: html });
+const HISTORY = (id, name) => `<table><tr><th>Submission ID</th></tr><tr><td>9</td><td><a href="/d2l/common/viewFile.d2lfile/Database/${Buffer.from(id).toString('base64')}/${name}?ou=100">${name}</a></td><td>Oct 5, 2026 4:37 PM</td></tr></table>`;
+const ROUTES = {
+  'lp/1.63/enrollments/myenrollments/': { Items: [{ OrgUnit: { Id: 100, Name: 'DEMO 1A03: Widgets' }, Access: { IsActive: true } }], PagingInfo: { HasMoreItems: false } },
+  'le/1.99/100/content/root/': [{ Id: 1, Title: 'Week 1', Type: 0 }],
+  'le/1.99/100/content/modules/1/structure/': [
+    { Id: 12, Title: 'Demo film', Type: 1, TopicType: 11, Url: 'd2l:brightspace:content:x:y:video:z/latest', LastModifiedDate: '2026-09-01T00:00:00Z' },
+    { Id: 13, Title: 'Go to the quiz', Type: 1, TopicType: 3, Url: '/d2l/common/dialogs/quickLink/quickLink.d2l?ou=100&type=quiz', LastModifiedDate: null },
+  ],
+  'le/1.99/100/content/toc': { Modules: [{ ModuleId: 1, Title: 'Week 1', Description: rich('<p>Read <a href="/d2l/home/100">this</a> first.</p>'), Modules: [], Topics: [{ TopicId: 12, Title: 'Demo film', Description: rich('') }] }] },
+  'le/1.99/100/overview': { Description: rich('<p>Welcome to widgets.</p>'), HasAttachment: false },
+  'le/1.99/100/grades/': [
+    { Id: 5, Name: 'Quiz <1>', MaxPoints: 10, Weight: 50, CategoryId: 4, GradeType: 'Numeric', IsHidden: false },
+    { Id: 6, Name: 'Not marked', MaxPoints: 10, Weight: 50, CategoryId: 4, IsHidden: false },
+    { Id: 7, Name: 'Secret', MaxPoints: 10, Weight: 0, CategoryId: null, IsHidden: true },
+  ],
+  'le/1.99/100/grades/categories/': [{ Id: 4, Name: 'Quizzes', Weight: 20, MaxPoints: 20 }],
+  'le/1.99/100/grades/values/myGradeValues/': [
+    { GradeObjectIdentifier: '4', GradeObjectName: 'Quizzes', GradeObjectType: 9, DisplayedGrade: '80 %', PointsNumerator: 8.005, PointsDenominator: 10, WeightedNumerator: 8, WeightedDenominator: 10 },
+    { GradeObjectIdentifier: '5', GradeObjectName: 'Quiz <1>', GradeObjectType: 1, DisplayedGrade: '80 %', PointsNumerator: 8, PointsDenominator: 10, WeightedNumerator: 8, WeightedDenominator: 10, Comments: rich('<p>Good work</p>') },
+  ],
+  'le/1.99/100/dropbox/folders/': [
+    { Id: 20, Name: 'Lab 1', GroupTypeId: null, DueDate: '2026-10-05T21:00:00Z', CustomInstructions: rich('<p>Build it.</p>'), Attachments: [], LinkAttachments: [{ LinkName: 'Guide', Href: 'https://example.com/guide' }],
+      Assessment: { ScoreDenominator: 4, Rubrics: [{ RubricId: 1, Name: 'Lab rubric', CriteriaGroups: [{ Name: '', Levels: [{ Id: 1, Name: 'Great', Points: 4 }, { Id: 2, Name: 'Poor', Points: 1 }], Criteria: [{ Id: 8, Name: 'Finish', Cells: [{ LevelId: 1, Description: rich('Smooth') }, { LevelId: 2, Description: rich('Rough') }] }] }] }] } },
+    { Id: 21, Name: 'Closed lab', GroupTypeId: null, DueDate: null, Attachments: [] },
+    { Id: 22, Name: 'Team lab', GroupTypeId: 70, DueDate: null, Attachments: [] },
+  ],
+  'le/1.99/100/dropbox/folders/20/submissions/': [{ Entity: { EntityId: 3, EntityType: 'User' }, Submissions: [], Feedback: { Score: 4, Feedback: rich('<p>Tidy</p>'), Files: [], Links: [], RubricAssessments: [{ RubricId: 1, CriteriaOutcome: [{ CriterionId: 8, LevelId: 1, Score: 4, Feedback: rich('Neat') }] }] } }],
+  'le/1.99/100/dropbox/folders/21/submissions/': 403,
+  'le/1.99/100/dropbox/folders/22/submissions/': 403,
+  '/d2l/lms/dropbox/user/folders_list.d2l': '<a href="/d2l/lms/dropbox/user/folders_history.d2l?db=22&amp;grpid=77&amp;ou=100">1 Submission</a>',
+  'le/1.99/100/quizzes/': { Objects: [{ QuizId: 30, Name: 'Safety quiz', DueDate: null, AttemptsAllowed: { IsUnlimited: true }, Description: { IsDisplayed: true, Text: rich('<p>Know the exits.</p>') }, Instructions: { IsDisplayed: false, Text: rich('hidden from students') } }], Next: '/d2l/api/le/1.99/100/quizzes/?bookmark=2' },
+  'le/1.99/100/quizzes/?bookmark=2': { Objects: [{ QuizId: 31, Name: 'Second page quiz' }], Next: null },
+  'le/1.99/100/surveys/': { Objects: [{ SurveyId: 40, Name: 'Day one', Description: { IsDisplayed: true, Text: rich('<p>Hello</p>') } }], Next: null },
+  'le/1.99/100/checklists/': { Objects: [{ ChecklistId: 50, Name: 'Before the lab', Description: rich('') }], Next: null },
+  'le/1.99/100/checklists/50/items/': { Objects: [{ ChecklistItemId: 1, Name: 'Boots', DueDate: null }], Next: null },
+  'le/1.99/100/calendar/events/': [
+    { CalendarEventId: 61, OrgUnitId: 100, Title: 'Lecture', StartDateTime: '2026-10-02T13:30:00Z', EndDateTime: '2026-10-02T14:20:00Z', LocationName: 'Room 1', Description: '' },
+    { CalendarEventId: 60, OrgUnitId: 100, Title: 'Workshop', StartDateTime: '2026-10-01T13:30:00Z', EndDateTime: null, LocationName: '' },
+    { CalendarEventId: 62, OrgUnitId: 999, Title: 'Another course', StartDateTime: '2026-10-01T13:30:00Z' },
+  ],
+};
+
+function fake(changes = {}) {
+  const routes = { ...ROUTES, ...changes };
+  const requests = [];
+  const fetchFn = async (url) => {
+    const { pathname, search } = new URL(url);
+    requests.push(pathname + search);
+    const key = pathname.replace('/d2l/api/', '');
+    if (pathname.endsWith('folders_history.d2l')) {
+      const query = new URLSearchParams(search);
+      if (query.get('db') === '21') return new Response(HISTORY('555', 'lab.pdf'));
+      return query.get('grpid') === '77' ? new Response(HISTORY('556', 'team.pdf')) : new Response('', { status: 500 });
+    }
+    if (pathname.startsWith('/d2l/common/viewFile')) return new Response(`bytes of ${pathname.split('/').pop()}`, { headers: { 'content-type': 'application/pdf' } });
+    const answer = routes[key + search] ?? routes[key] ?? 404;
+    if (typeof answer === 'number') return new Response('', { status: answer });
+    return new Response(typeof answer === 'string' ? answer : JSON.stringify(answer));
+  };
+  return { fetchFn, requests };
+}
+
+const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'avenue-records-'));
+const openMedia = async () => new Response('film bytes', { headers: { 'content-type': 'video/mp4' } });
+const pass = (dir, changes, extra = {}) => a.runAvenueSync({ ...fake(changes), root: path.join(dir, 'files'), manifestFile: path.join(dir, 'm.json'), sleep: async () => {}, openMedia, ...extra });
+const entries = (dir) => JSON.parse(fs.readFileSync(path.join(dir, 'm.json'), 'utf8')).entries;
+const textOf = (dir, id) => htmlToText(fs.readFileSync(entries(dir)[id].savedAs, 'utf8'));
+
+test('one pass brings every part of a course, and the next pass finds nothing new', async () => {
+  const dir = temp();
+  const first = await pass(dir);
+  assert.equal(first.failed, 0);
+  assert.deepEqual(Object.keys(entries(dir)).sort(), [
+    '100/assignment-submission/dropbox-21-submission-555', '100/assignment-submission/dropbox-22-submission-556',
+    '100/assignment/dropbox-20', '100/assignment/dropbox-21', '100/assignment/dropbox-22', '100/calendar/calendar', '100/checklist/checklist-50',
+    '100/grades/grades', '100/link/13', '100/overview/overview', '100/quiz/quiz-30', '100/quiz/quiz-31', '100/survey/survey-40', '100/video/12',
+  ]);
+  const again = await pass(dir);
+  assert.deepEqual([again.downloaded, again.adopted, again.failed], [0, 0, 0]);
+});
+
+test('grades show marks, points, comments and unmarked items, and leave out hidden ones', async () => {
+  const dir = temp();
+  await pass(dir);
+  const text = textOf(dir, '100/grades/grades');
+  assert.match(text, /Quiz <1> \| 80 % \| 8 \/ 10 \| 8 \/ 10 \| 10 \| 50 \| Good work/);
+  assert.match(text, /Not marked \| No grade yet/);
+  assert.match(text, /Quizzes \(category\) \| 80 % \| 8\.01 \/ 10/);
+  assert.doesNotMatch(text, /Secret/);
+});
+
+test('an assignment page holds its instructions, rubric, score and feedback', async () => {
+  const dir = temp();
+  await pass(dir);
+  const text = textOf(dir, '100/assignment/dropbox-20');
+  for (const part of [/Build it\./, /Out of: 4/, /Score: 4 \/ 4/, /Tidy/, /Lab rubric/, /Finish Score: 4 Neat/, /Given: Great \(4\) Smooth/, /Poor \(1\) Rough/, /Oct 5, 2026.* 17:00/]) assert.match(text, part);
+  assert.deepEqual(htmlLinks(fs.readFileSync(entries(dir)['100/assignment/dropbox-20'].savedAs, 'utf8')).map((link) => link.text).includes('Guide'), true);
+});
+
+test('submissions the API refuses come from the history page, with the team named for a team folder', async () => {
+  const dir = temp();
+  await pass(dir);
+  const all = entries(dir);
+  assert.equal(fs.readFileSync(all['100/assignment-submission/dropbox-21-submission-555'].savedAs, 'utf8'), 'bytes of lab.pdf');
+  assert.equal(fs.readFileSync(all['100/assignment-submission/dropbox-22-submission-556'].savedAs, 'utf8'), 'bytes of team.pdf');
+});
+
+test('quizzes follow every page of the list and respect what is hidden from students', async () => {
+  const dir = temp();
+  await pass(dir);
+  assert.match(textOf(dir, '100/quiz/quiz-30'), /Attempts allowed: Unlimited[\s\S]*Know the exits/);
+  assert.doesNotMatch(textOf(dir, '100/quiz/quiz-30'), /hidden from students/);
+  assert.ok(entries(dir)['100/quiz/quiz-31']);
+});
+
+test('the calendar lists events in order, without another course\'s', async () => {
+  const dir = temp();
+  await pass(dir);
+  assert.match(textOf(dir, '100/calendar/calendar'), /Workshop[\s\S]*Lecture \| Room 1/);
+  assert.doesNotMatch(textOf(dir, '100/calendar/calendar'), /Another course/);
+});
+
+test('a changed mark updates the same file, but never one the student has edited', async () => {
+  const dir = temp();
+  const marks = (grade) => ({ 'le/1.99/100/grades/values/myGradeValues/': [{ GradeObjectIdentifier: '6', GradeObjectType: 1, DisplayedGrade: grade }] });
+  await pass(dir);
+  const before = entries(dir)['100/grades/grades'].savedAs;
+  await pass(dir, marks('90 %'));
+  assert.equal(entries(dir)['100/grades/grades'].savedAs, before);
+  assert.match(textOf(dir, '100/grades/grades'), /Not marked \| 90 %/);
+  fs.writeFileSync(before, 'my own notes');
+  await pass(dir, marks('95 %'));
+  assert.equal(fs.readFileSync(before, 'utf8'), 'my own notes');
+  assert.notEqual(entries(dir)['100/grades/grades'].savedAs, before);
+  assert.match(textOf(dir, '100/grades/grades'), /Not marked \| 95 %/);
+});
+
+test('when marks are refused, nothing claims there is no grade yet', async () => {
+  const dir = temp();
+  const closed = { 'le/1.99/100/grades/values/myGradeValues/': 403 };
+  await pass(dir, closed);
+  assert.equal(entries(dir)['100/grades/grades'], undefined);
+  const [course] = await a.listCourses(fake().fetchFn);
+  assert.deepEqual(await a.courseGrades({ ...fake(closed), course }), { rows: [], final: '', closed: true });
+});
+
+test('a tool with a server error costs neither the course nor its other pages', async () => {
+  const dir = temp();
+  const result = await pass(dir, { 'le/1.99/100/surveys/': 500 });
+  assert.equal(result.failed, 0);
+  assert.equal(result.skipped, (await pass(temp())).skipped + 1);
+  assert.equal(entries(dir)['100/survey/survey-40'], undefined);
+  assert.ok(entries(dir)['100/grades/grades']);
+});
+
+test('a course that cannot be read is a failure, and the others still sync', async () => {
+  const dir = temp();
+  const list = { Items: [{ OrgUnit: { Id: 200, Name: 'SAMP 1B03: Broken' }, Access: {} }, ...ROUTES['lp/1.63/enrollments/myenrollments/'].Items], PagingInfo: {} };
+  const result = await pass(dir, { 'lp/1.63/enrollments/myenrollments/': list, 'le/1.99/200/content/root/': 500 });
+  assert.equal(result.failed, 1);
+  assert.ok(entries(dir)['100/grades/grades']);
+});
+
+test('an item that keeps failing is tried again on every pass', async () => {
+  const dir = temp();
+  const broken = async () => { throw new Error('no player'); };
+  for (let i = 0; i < 4; i += 1) assert.equal((await pass(dir, {}, { openMedia: broken })).failed, 1);
+  assert.equal((await pass(dir)).downloaded, 1);
+  assert.equal(fs.readFileSync(entries(dir)['100/video/12'].savedAs, 'utf8'), 'film bytes');
+});
+
+test('a list that continues on another site is not followed', async () => {
+  const dir = temp();
+  const result = await pass(dir, { 'le/1.99/100/quizzes/': { Objects: [], Next: 'https://example.com/next' } });
+  assert.equal(result.failed, 1);
+});
+
+test('a video is fetched only from the media host its player names', async () => {
+  const media = 'https://content.ca-central-1.content-service.brightspace.com/a/video/b/source.mp4?Expires=1';
+  const asked = [];
+  const pagesWith = (links) => createPages({
+    fetchAvenue: async () => new Response(''), store: async () => {}, scratch: temp(), fetchMedia: async (url) => { asked.push(url); return new Response('film'); },
+    reader: { read: async () => ({ title: '', url: '', text: '', links, complete: true }) },
+  });
+  const topic = `${ORIGIN}/d2l/le/lessons/100/topics/12`;
+  assert.equal(await (await pagesWith([{ url: 'https://example.com/source.mp4' }, { url: media }]).openMedia(topic)).text(), 'film');
+  assert.deepEqual(asked, [media]);
+  await assert.rejects(pagesWith([{ url: 'https://content.x.content-service.brightspace.com.example.com/v.mp4' }]).openMedia(topic), /no player/);
+});
+
+test('links in a saved page are listed whole, and scripts are not links', () => {
+  assert.deepEqual(htmlLinks('<a href="/d2l/home/1?a=1&amp;b=2"><b>Home</b></a><a href="javascript:x()">no</a><iframe src="https://example.com/v"></iframe><a href="notes.pdf">Notes</a>'), [
+    { text: 'Home', url: `${ORIGIN}/d2l/home/1?a=1&b=2` }, { text: '', url: 'https://example.com/v' }, { text: 'Notes', url: 'notes.pdf' },
+  ]);
+});
+
+test('settings saved before an update get its new kinds switched on, and keep what was off', () => {
+  const { kinds } = validate({ kinds: { file: true, link: false } });
+  assert.deepEqual([kinds.file, kinds.link, kinds.grades, kinds.video], [true, false, true, true]);
+  assert.equal(validate({ kinds: { grades: false } }).kinds.grades, false);
+});

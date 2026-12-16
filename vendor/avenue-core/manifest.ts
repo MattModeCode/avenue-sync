@@ -6,7 +6,7 @@
  * re-download, because the extension cannot see the filesystem. `forgetCourse`
  * is the escape hatch, and only status "ok" suppresses a re-fetch.
  */
-import { EMPTY_MANIFEST, MANIFEST_VERSION, MAX_ATTEMPTS } from './defaults.js';
+import { EMPTY_MANIFEST, MANIFEST_VERSION } from './defaults.js';
 import type { Course, EntryStatus, Manifest, ManifestEntry, Topic } from './types.js';
 
 export function entryKey(orgUnitId: string, kind: string, topicId: string): string {
@@ -26,7 +26,7 @@ export function getEntry(manifest: Manifest, topic: Topic): ManifestEntry | unde
  * - never seen        -> yes
  * - revision changed  -> yes
  * - status "ok"       -> no, regardless of whether the file is still on disk
- * - failed/queued     -> yes, until attempts are exhausted
+ * - failed/queued     -> yes
  */
 export function needsFetch(manifest: Manifest, topic: Topic): boolean {
   const entry = getEntry(manifest, topic);
@@ -40,7 +40,8 @@ export function needsFetch(manifest: Manifest, topic: Topic): boolean {
     // itself and is trusted.
     return entry.savedAs === null;
   }
-  return entry.attempts < MAX_ATTEMPTS;
+  // A failure is tried again on every pass: giving up would leave the item missing with nothing to show for it.
+  return true;
 }
 
 export function upsertEntry(manifest: Manifest, entry: ManifestEntry): Manifest {

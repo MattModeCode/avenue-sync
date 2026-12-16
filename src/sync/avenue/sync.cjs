@@ -78,6 +78,13 @@ async function publish(root, temporary, file, { bytes, sha256 }, index) {
   throw new Error(`No free file name for ${file}`);
 }
 
+// A page the crawler wrote earlier is updated where it is, as long as nobody has changed it since.
+async function replaceFile(root, temporary, file) {
+  await checkParents(root, file);
+  await fsp.rename(temporary, file);
+  return { savedAs: file, adopted: false };
+}
+
 async function hashFile(file) {
   const hash = crypto.createHash('sha256');
   await pipeline(fs.createReadStream(file), hash);
@@ -109,6 +116,28 @@ async function downloadTo({ fetchFn, url, file, temporary, sleep, root }) {
     }
   }
   throw lastError;
+}
+
+// One file that is not a course item (a link someone asked to keep), under the same path and overwrite rules.
+async function saveLoose({ root, folders, name, body, platform = process.platform }) {
+  const file = await resolveTarget(root, fitPlanned(root, core.buildPath([...folders, name]), platform));
+  const temporary = path.join(path.dirname(file), `${crypto.randomBytes(8).toString('hex')}.part`);
+  try {
+    let outcome;
+    if (typeof body === 'string') outcome = await writeText(temporary, body);
+    else {
+      const hash = crypto.createHash('sha256');
+      let bytes = 0;
+      const stream = Readable.fromWeb(body.body);
+      stream.on('data', (chunk) => { hash.update(chunk); bytes += chunk.length; });
+      await pipeline(stream, fs.createWriteStream(temporary, { mode: 0o644, flags: 'wx' }));
+      outcome = { bytes, sha256: hash.digest('hex') };
+    }
+    const { savedAs, adopted } = await publish(root, temporary, file, outcome, null);
+    return { path: savedAs, alreadyHad: adopted, ...outcome };
+  } finally {
+    if (await safeFile(root, temporary)) await fsp.rm(temporary, { force: true });
+  }
 }
 
 async function writeText(temporary, text) {
@@ -218,6 +247,13 @@ async function courseDeadlines({ fetchFn, course, catalog = null, ensure = async
   return deadlines;
 }
 
+// Marks and calendar events straight from Avenue: they are asked about because they may have just changed.
+async function courseGrades({ fetchFn, course }) {
+  const book = await newCrawler(fetchFn, core.DEFAULT_SETTINGS).readGrades(course);
+  return { rows: book?.rows || [], final: book?.final?.DisplayedGrade || '', closed: !book };
+}
+const courseEvents = ({ fetchFn, course }) => newCrawler(fetchFn, core.DEFAULT_SETTINGS).readEvents(course);
+
 // One pass: crawl the wanted courses, plan against the ledger, download what is new.
 // `pick(course)` -> { enabled, destination } or null; `only` is a set of topic ids (from findTopics) that limits
 // the pass to those items, and then only the courses they belong to are crawled.
@@ -225,7 +261,7 @@ async function runAvenueSync(deps) {
   const {
     fetchFn, root, manifestFile, log = () => {}, setProgress = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
     now = () => new Date(), platform = process.platform, overrides = {}, pick = () => ({ enabled: true, destination: '' }),
-    verifyLegacy = true, only = null, index = null, onCourses = () => {}, catalog = null,
+    openMedia = async () => { throw new Error('This video can only be downloaded by the app.'); }, verifyLegacy = true, only = null, index = null, onCourses = () => {}, catalog = null,
   } = deps;
   const settings = { ...core.DEFAULT_SETTINGS, ...overrides, concurrency: CONCURRENCY };
   const crawler = newCrawler(fetchFn, settings);
@@ -244,8 +280,16 @@ async function runAvenueSync(deps) {
   const have = []; // asked for by id, and already on disk
   const found = new Set();
   let unchanged = 0;
+  let failed = 0;
   for (const course of courses) {
-    const outcome = await crawler.crawlCourse(course);
+    let outcome;
+    try { outcome = await crawler.crawlCourse(course); } catch (error) {
+      // A course Avenue cannot answer for right now must not stop the others.
+      if (error.expired) throw error;
+      failed += 1;
+      log(`Avenue: ${course.code} could not be read: ${error.message}`, 'error');
+      continue;
+    }
     if (outcome.skips.length) skips[course.orgUnitId] = outcome.skips;
     // The pass already walked the course, so the catalog is refreshed for free.
     await remember(catalog, course.orgUnitId, {
@@ -281,13 +325,12 @@ async function runAvenueSync(deps) {
         work.push({ topic, path: entry.path, target: place(entry.path), course });
       }
     }
-    log(`Avenue: ${course.code} has ${outcome.topics.length} items.`);
+    log(`Avenue: ${course.code} has ${outcome.topics.length} items.${outcome.skips.length ? ` Not open to your account: ${outcome.skips.map((skip) => `${skip.detail}${skip.count > 1 ? ` (${skip.count})` : ''}`).join(', ')}.` : ''}`);
   }
 
   let done = 0;
   let downloaded = 0;
   let adopted = 0;
-  let failed = 0;
   const saved = [];
   setProgress({ phase: 'downloading', done, total: work.length });
   const pool = new core.ConcurrencyPool(CONCURRENCY);
@@ -300,8 +343,11 @@ async function runAvenueSync(deps) {
       const temporary = path.join(path.dirname(file), `${crypto.randomBytes(8).toString('hex')}.part`);
       try {
         const outcome = topic.inlineBody !== null ? await writeText(temporary, topic.inlineBody)
-          : await downloadTo({ fetchFn, url: topic.downloadUrl, file, temporary, sleep, root });
-        const result = await publish(root, temporary, file, outcome, index);
+          // A video's address is short-lived and belongs to its player, so each attempt asks for a new one.
+          : await downloadTo({ fetchFn: topic.kind === 'video' ? openMedia : fetchFn, url: topic.downloadUrl, file, temporary, sleep, root });
+        const previous = manifest.entries[core.keyOf(topic)];
+        const isOurs = core.isLive(topic.kind) && previous?.sha256 && await safeFile(root, previous.savedAs, previous.sha256);
+        const result = isOurs ? await replaceFile(root, temporary, previous.savedAs) : await publish(root, temporary, file, outcome, index);
         if (result.adopted) adopted += 1;
         else downloaded += 1;
         saved.push(result.savedAs);
@@ -338,4 +384,4 @@ function summarize(result) {
   return `Avenue sync: ${parts.join(', ')} across ${result.courses} course${result.courses === 1 ? '' : 's'}.${tail}`;
 }
 
-module.exports = { AVENUE_ORIGIN, listCourses, resolveCourse, matchTopics, findTopics, courseCatalog, courseDeadlines, runAvenueSync, summarize, resolveTarget, safeFile, loadManifest };
+module.exports = { AVENUE_ORIGIN, listCourses, resolveCourse, matchTopics, findTopics, courseCatalog, courseDeadlines, courseGrades, courseEvents, runAvenueSync, summarize, resolveTarget, safeFile, loadManifest, saveLoose };

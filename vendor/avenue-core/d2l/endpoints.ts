@@ -21,17 +21,6 @@ export const AVENUE_ORIGIN = 'https://avenue.cllmcmaster.ca';
 export const DEFAULT_API_VERSIONS = { lp: '1.63', le: '1.99' } as const;
 
 /**
- * The whole content tree in one request, nested Modules and Topics included.
- *
- * Found during step 8 while looking for a source independent of root+structure.
- * It makes the recursive walk's one-request-per-module cost avoidable: a course
- * with thirty modules is one request here against thirty-one there. The crawler
- * does NOT use it yet — switching is a behaviour change that deserves its own
- * change and its own tests, not a quiet swap at the end of a verification run.
- */
-export const CONTENT_TOC = '/d2l/api/le/{le}/{orgUnitId}/content/toc';
-
-/**
  * `Type` on a content item. Observed: modules are 0, topics are 1. A module's
  * `Structure` mixes both, so the crawler branches on this before recursing.
  */
@@ -42,10 +31,9 @@ export const CONTENT_TYPE = { module: 0, topic: 1 } as const;
  *
  * 1 carries a tenant-relative `Url` under /content/enforced/…; 3 carries an
  * absolute external URL. 11 is a Brightspace Content Service item whose `Url`
- * is a `d2l:brightspace:content:…:video:…` URN rather than an address, and it
- * has no student-reachable download: `DirectFileTopicDownload` answers 403 and
- * `content/topics/{id}/file` answers 404. It is listed here so the crawler can
- * name what it is refusing instead of dropping it as an unknown number.
+ * is a `d2l:brightspace:content:…:video:…` URN rather than an address.
+ * `DirectFileTopicDownload` answers 403 and `content/topics/{id}/file` answers
+ * 404; only the player on the topic's page is given an address for the bytes.
  *
  * Any other value is genuinely unobserved and must not be assumed.
  */
@@ -64,6 +52,16 @@ export type Capability =
   | 'dropboxFeedbackFile'
   | 'quizzes'
   | 'calendarEvents'
+  | 'gradeItems'
+  | 'gradeCategories'
+  | 'gradeValues'
+  | 'finalGrade'
+  | 'surveys'
+  | 'checklists'
+  | 'checklistItems'
+  | 'courseEvents'
+  | 'overview'
+  | 'contentToc'
   | 'news'
   | 'newsAttachment'
   | 'discussionForums'
@@ -157,16 +155,86 @@ export const ENDPOINTS: Readonly<Record<Capability, EndpointSpec>> = Object.free
   quizzes: {
     capability: 'quizzes',
     template: '/d2l/api/le/{le}/{orgUnitId}/quizzes/',
-    verified: false,
+    verified: true,
     fallback: 'skip',
-    note: 'UNVERIFIED: written from D2L\'s documented QuizReadData (QuizId, Name, DueDate). Read only for due dates.',
+    note: 'ObjectListPage: {Objects, Next}. The attempts route below it answers 403 to a student.',
   },
   calendarEvents: {
     capability: 'calendarEvents',
     template: '/d2l/api/le/{le}/{orgUnitId}/calendar/events/myEvents/?startDateTime={from}&endDateTime={to}',
+    verified: true,
+    fallback: 'skip',
+    note: 'D2L\'s documented event shape (CalendarEventId, Title, StartDateTime). Read only for due dates; unassociated events need a deadline word in the title.',
+  },
+  gradeItems: {
+    capability: 'gradeItems',
+    template: '/d2l/api/le/{le}/{orgUnitId}/grades/',
+    verified: true,
+    fallback: 'skip',
+    note: 'Every item the student can see, marked or not. A bare array.',
+  },
+  gradeCategories: {
+    capability: 'gradeCategories',
+    template: '/d2l/api/le/{le}/{orgUnitId}/grades/categories/',
+    verified: true,
+    fallback: 'skip',
+    note: 'Category names, weights and the items in each.',
+  },
+  gradeValues: {
+    capability: 'gradeValues',
+    template: '/d2l/api/le/{le}/{orgUnitId}/grades/values/myGradeValues/',
+    verified: true,
+    fallback: 'skip',
+    note: 'Own marks, category totals included (GradeObjectType 9). GradeObjectIdentifier is a string, the item Id a number.',
+  },
+  finalGrade: {
+    capability: 'finalGrade',
+    template: '/d2l/api/le/{le}/{orgUnitId}/grades/final/values/myGradeValue',
     verified: false,
     fallback: 'skip',
-    note: 'UNVERIFIED: written from D2L\'s documented event shape (CalendarEventId, Title, StartDateTime). Read only for due dates; unassociated events need a deadline word in the title.',
+    note: '404 until an instructor releases it; never watched to answer.',
+  },
+  surveys: {
+    capability: 'surveys',
+    template: '/d2l/api/le/{le}/{orgUnitId}/surveys/',
+    verified: true,
+    fallback: 'skip',
+    note: 'ObjectListPage: {Objects, Next}.',
+  },
+  checklists: {
+    capability: 'checklists',
+    template: '/d2l/api/le/{le}/{orgUnitId}/checklists/',
+    verified: true,
+    fallback: 'skip',
+    note: 'ObjectListPage. Every course observed had none, or a 403.',
+  },
+  checklistItems: {
+    capability: 'checklistItems',
+    template: '/d2l/api/le/{le}/{orgUnitId}/checklists/{checklistId}/items/',
+    verified: false,
+    fallback: 'skip',
+    note: 'Documented, never watched to answer: no course has a checklist.',
+  },
+  courseEvents: {
+    capability: 'courseEvents',
+    template: '/d2l/api/le/{le}/{orgUnitId}/calendar/events/',
+    verified: true,
+    fallback: 'skip',
+    note: 'Every event of the course, past ones included. No date window, so the answer does not move with the clock.',
+  },
+  overview: {
+    capability: 'overview',
+    template: '/d2l/api/le/{le}/{orgUnitId}/overview',
+    verified: true,
+    fallback: 'skip',
+    note: '404 in a course without one. HasAttachment points at overview/attachment.',
+  },
+  contentToc: {
+    capability: 'contentToc',
+    template: '/d2l/api/le/{le}/{orgUnitId}/content/toc',
+    verified: true,
+    fallback: 'skip',
+    note: 'The whole tree in one answer, with module and topic descriptions.',
   },
   news: {
     capability: 'news',

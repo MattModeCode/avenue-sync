@@ -24,6 +24,8 @@ const { buildFiles, buildCourses } = require('./report.cjs');
 const { buildIndex } = require('./dedupe.cjs');
 const { createCatalog, wordMatcher, uniqueDeadlines } = require('../sync/avenue/catalog.cjs');
 const extractor = require('./extract.cjs');
+const { createPages, SAVED_FOLDER } = require('./pages.cjs');
+const { createPageReader } = require('../page-reader.cjs');
 const { installCommandLine, commandLineStatus, syncCliCopy, isTemporaryLocation } = require('./command-line.cjs');
 const connectAi = require('./connect-ai.cjs');
 
@@ -32,6 +34,7 @@ const COURSES_FILE = 'courses.json';
 const MANIFEST_FILE = 'avenue-manifest.json';
 const CATALOG_FILE = 'catalog.json';
 const TEXT_CACHE_DIR = 'text-cache';
+const SCRATCH_DIR = 'scratch';
 const COURSE_LIST_TTL_MS = 6 * 60 * 60 * 1000;
 const GREP_BUDGET_MS = 40 * 1000;
 const GREP_SNIPPETS_PER_FILE = 2;
@@ -61,6 +64,7 @@ let activity = [];
 let health = { at: null, text: 'Not synced yet', error: '' };
 let catalog;
 let texts;
+let pages;
 let running = 0;
 let progress = null;
 let resetting = false;
@@ -197,6 +201,7 @@ async function passOver({ only, pick, verifyLegacy }) {
     root,
     manifestFile: userFile(MANIFEST_FILE),
     fetchFn: (url) => sessions.fetch('avenue', url),
+    openMedia: (url) => pages.openMedia(url),
     overrides: settingsModel.avenueOverrides(settings),
     pick: (course) => pick(course),
     only, verifyLegacy,
@@ -248,6 +253,17 @@ function createScheduling() {
 }
 
 // ---- Local API (for the avenue command and its MCP server) ----
+
+const createAvenuePages = () => createPages({
+  // A session that ended gets one sign-in and one more try.
+  fetchAvenue: (url, init) => retryOnExpiry(() => sessions.fetch('avenue', url, init), requireSession),
+  fetchMedia: (url, init) => fetchWithinTimeout('avenue-media', url, init),
+  reader: createPageReader({ openWindow: (allows) => hidden.createPageWindow(PARTITION, allows) }),
+  store: ({ course, name, body }) => avenue.saveLoose({
+    root: rootFolder(), name, body, folders: [SAVED_FOLDER, ...cachedCourses().filter((c) => c.orgUnitId === course).map((c) => c.code)],
+  }),
+  scratch: userFile(SCRATCH_DIR),
+});
 
 const usable = async (entry) => entry?.status === 'ok' && entry.sha256 && await avenue.safeFile(rootFolder(), entry.savedAs, entry.sha256);
 const downloadPick = (course) => ({ enabled: true, destination: settingsModel.courseSetting(settings, course.orgUnitId).destination });
@@ -306,7 +322,8 @@ function apiHandlers() {
         }
         if (!extractor.canRead(entry.savedAs)) throw new ApiError(`${path.basename(entry.savedAs)} cannot be read as text. It is saved at ${entry.savedAs}.`, 415);
         const { text } = await texts.textOf(entry.savedAs);
-        return { id, title: entry.title, path: entry.savedAs, ...extractor.slice(text, offset, maxChars) };
+        const links = offset === 0 && extractor.isHtml(entry.savedAs) ? extractor.htmlLinks(await fs.promises.readFile(entry.savedAs, 'utf8')) : [];
+        return { id, title: entry.title, path: entry.savedAs, ...extractor.slice(text, offset, maxChars), links };
       } catch (error) { return refused(error); }
     },
     // Searches the text of what is already downloaded, within a time budget so one call cannot run for minutes.
@@ -339,6 +356,53 @@ function apiHandlers() {
           }
         }
         return { searched, skipped, unverified, hits };
+      } catch (error) { return refused(error); }
+    },
+    // As if the person pressed Sign in. Comes back once it is settled, or as soon as a phone approval is needed.
+    signIn: async () => {
+      try {
+        const settled = sessions.signInNow('avenue');
+        let stop = () => {};
+        const waiting = new Promise((resolve) => { stop = sessions.onChange((_site, status) => { if (status.state === 'waiting-mfa') resolve(); }); });
+        await Promise.race([settled, waiting]).finally(() => stop());
+        const { state, detail, mfaNumber } = sessions.status('avenue');
+        if (state === 'signed-in' && health.error) health = { ...health, error: '' };
+        refreshTray();
+        return { state, detail, mfaNumber };
+      } catch (error) { return refused(error); }
+    },
+    page: async (request) => { try { return await pages.page(request); } catch (error) { return refused(error); } },
+    save: async ({ url }) => {
+      try {
+        const result = await pages.save({ url });
+        log(`Saved ${path.basename(result.path)}.`, 'success');
+        return result;
+      } catch (error) { return refused(error); }
+    },
+    grades: async ({ course }) => {
+      try {
+        const courses = [];
+        for (const target of await targets(course)) {
+          await requireSession();
+          const { rows, final, closed } = await avenue.courseGrades({ fetchFn: fetchAvenue, course: target });
+          courses.push({ course: target.code, final, closed, items: rows.map((row) => ({ ...row, comment: extractor.htmlToText(row.comment), description: extractor.htmlToText(row.description) })) });
+        }
+        return { courses };
+      } catch (error) { return refused(error); }
+    },
+    calendar: async ({ course, days, since }) => {
+      try {
+        const from = since ? Date.parse(since) : Date.now();
+        const to = Date.now() + days * 24 * 60 * 60 * 1000;
+        const items = [];
+        for (const target of await targets(course)) {
+          await requireSession();
+          for (const event of await avenue.courseEvents({ fetchFn: fetchAvenue, course: target })) {
+            if (Date.parse(event.endsAt || event.startsAt) < from || Date.parse(event.startsAt) > to) continue;
+            items.push({ course: target.code, ...event, description: extractor.htmlToText(event.description) });
+          }
+        }
+        return { items: items.sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt)) };
       } catch (error) { return refused(error); }
     },
     due: async ({ course, days, fresh }) => {
@@ -487,6 +551,7 @@ async function signOut() {
     }
     catalog = createCatalog(userFile(CATALOG_FILE));
     texts = extractor.createTextStore(userFile(TEXT_CACHE_DIR));
+    pages.forget();
     activity = [];
     health = { at: null, text: 'Not synced yet', error: '' };
     settings = settingsModel.defaults({ documents: app.getPath('documents') });
@@ -551,6 +616,8 @@ app.whenReady().then(async () => {
   store = new SettingsStore(app.getPath('userData'), safeStorage);
   catalog = createCatalog(userFile(CATALOG_FILE));
   texts = extractor.createTextStore(userFile(TEXT_CACHE_DIR));
+  pages = createAvenuePages();
+  await fs.promises.rm(userFile(SCRATCH_DIR), { recursive: true, force: true }); // left by a crash mid-read
   try { settings = loadSettings(); } catch (error) {
     dialog.showErrorBox('Avenue Sync', error.message);
     app.exit(1);

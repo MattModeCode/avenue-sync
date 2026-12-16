@@ -30,6 +30,7 @@ __export(index_exports, {
   courseFolderName: () => courseFolderName,
   emptyManifest: () => emptyManifest,
   isConfined: () => isConfined,
+  isLive: () => isLive,
   keyOf: () => keyOf,
   markCourseSynced: () => markCourseSynced,
   parseManifest: () => parseManifest,
@@ -120,16 +121,86 @@ var ENDPOINTS = Object.freeze({
   quizzes: {
     capability: "quizzes",
     template: "/d2l/api/le/{le}/{orgUnitId}/quizzes/",
-    verified: false,
+    verified: true,
     fallback: "skip",
-    note: "UNVERIFIED: written from D2L's documented QuizReadData (QuizId, Name, DueDate). Read only for due dates."
+    note: "ObjectListPage: {Objects, Next}. The attempts route below it answers 403 to a student."
   },
   calendarEvents: {
     capability: "calendarEvents",
     template: "/d2l/api/le/{le}/{orgUnitId}/calendar/events/myEvents/?startDateTime={from}&endDateTime={to}",
+    verified: true,
+    fallback: "skip",
+    note: "D2L's documented event shape (CalendarEventId, Title, StartDateTime). Read only for due dates; unassociated events need a deadline word in the title."
+  },
+  gradeItems: {
+    capability: "gradeItems",
+    template: "/d2l/api/le/{le}/{orgUnitId}/grades/",
+    verified: true,
+    fallback: "skip",
+    note: "Every item the student can see, marked or not. A bare array."
+  },
+  gradeCategories: {
+    capability: "gradeCategories",
+    template: "/d2l/api/le/{le}/{orgUnitId}/grades/categories/",
+    verified: true,
+    fallback: "skip",
+    note: "Category names, weights and the items in each."
+  },
+  gradeValues: {
+    capability: "gradeValues",
+    template: "/d2l/api/le/{le}/{orgUnitId}/grades/values/myGradeValues/",
+    verified: true,
+    fallback: "skip",
+    note: "Own marks, category totals included (GradeObjectType 9). GradeObjectIdentifier is a string, the item Id a number."
+  },
+  finalGrade: {
+    capability: "finalGrade",
+    template: "/d2l/api/le/{le}/{orgUnitId}/grades/final/values/myGradeValue",
     verified: false,
     fallback: "skip",
-    note: "UNVERIFIED: written from D2L's documented event shape (CalendarEventId, Title, StartDateTime). Read only for due dates; unassociated events need a deadline word in the title."
+    note: "404 until an instructor releases it; never watched to answer."
+  },
+  surveys: {
+    capability: "surveys",
+    template: "/d2l/api/le/{le}/{orgUnitId}/surveys/",
+    verified: true,
+    fallback: "skip",
+    note: "ObjectListPage: {Objects, Next}."
+  },
+  checklists: {
+    capability: "checklists",
+    template: "/d2l/api/le/{le}/{orgUnitId}/checklists/",
+    verified: true,
+    fallback: "skip",
+    note: "ObjectListPage. Every course observed had none, or a 403."
+  },
+  checklistItems: {
+    capability: "checklistItems",
+    template: "/d2l/api/le/{le}/{orgUnitId}/checklists/{checklistId}/items/",
+    verified: false,
+    fallback: "skip",
+    note: "Documented, never watched to answer: no course has a checklist."
+  },
+  courseEvents: {
+    capability: "courseEvents",
+    template: "/d2l/api/le/{le}/{orgUnitId}/calendar/events/",
+    verified: true,
+    fallback: "skip",
+    note: "Every event of the course, past ones included. No date window, so the answer does not move with the clock."
+  },
+  overview: {
+    capability: "overview",
+    template: "/d2l/api/le/{le}/{orgUnitId}/overview",
+    verified: true,
+    fallback: "skip",
+    note: "404 in a course without one. HasAttachment points at overview/attachment."
+  },
+  contentToc: {
+    capability: "contentToc",
+    template: "/d2l/api/le/{le}/{orgUnitId}/content/toc",
+    verified: true,
+    fallback: "skip",
+    note: "The whole tree in one answer, with module and topic descriptions."
   },
   news: {
     capability: "news",
@@ -319,14 +390,29 @@ function toContentTopic(ref, orgUnitId, modulePath, origin, ledger) {
       title: ref.title,
       modulePath,
       downloadUrl: null,
-      inlineBody: ref.url ?? "",
+      // A quicklink is written relative to Avenue; on its own it must still lead somewhere.
+      inlineBody: ref.url?.startsWith("/") ? `${origin ?? AVENUE_ORIGIN}${ref.url}` : ref.url ?? "",
       revision: ref.lastModified,
       suggestedFileName: `${ref.title}.url.txt`
     };
   }
   if (ref.topicType === TOPIC_TYPE.contentService) {
-    ledger?.note("no-download-route", "content service video");
-    return null;
+    const media = /:(video|audio):/.exec(ref.url ?? "")?.[1];
+    if (media === void 0) {
+      ledger?.note("no-download-route", "content service item");
+      return null;
+    }
+    return {
+      id: ref.id,
+      orgUnitId,
+      kind: "video",
+      title: ref.title,
+      modulePath,
+      downloadUrl: `${origin ?? AVENUE_ORIGIN}/d2l/le/lessons/${orgUnitId}/topics/${ref.id}`,
+      inlineBody: null,
+      revision: ref.lastModified,
+      suggestedFileName: /\.[a-z0-9]{2,4}$/i.test(ref.title) ? ref.title : `${ref.title}.${media === "video" ? "mp4" : "mp3"}`
+    };
   }
   if (ref.topicType !== TOPIC_TYPE.file) {
     ledger?.note("unrecognised-topic-type", `TopicType ${ref.topicType}`);
@@ -492,8 +578,8 @@ function latestSubmissionDate(raw) {
     for (const submission of asArray(entry["Submissions"])) {
       if (!isRecord(submission)) continue;
       found = true;
-      const date = str(submission["SubmissionDate"]);
-      if (date !== null && Number.isFinite(Date.parse(date)) && (latest === null || Date.parse(date) > Date.parse(latest))) latest = date;
+      const date2 = str(submission["SubmissionDate"]);
+      if (date2 !== null && Number.isFinite(Date.parse(date2)) && (latest === null || Date.parse(date2) > Date.parse(latest))) latest = date2;
     }
   }
   return found ? latest ?? UNDATED_SUBMISSION : null;
@@ -585,6 +671,8 @@ function parseCalendarDeadlines(raw) {
 // vendor/avenue-core/d2l/client.ts
 var UNAVAILABLE = /* @__PURE__ */ Symbol("capability unavailable for this course");
 var DEFAULT_PAUSE_MS = 120;
+var MAX_LIST_PAGES = 200;
+var BUSY_WAITS_MS = [1e3, 4e3];
 var D2LClient = class {
   #http;
   #origin;
@@ -597,8 +685,14 @@ var D2LClient = class {
     this.#sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
   async #getJson(url) {
-    if (this.#pauseMs > 0) await this.#sleep(this.#pauseMs);
-    const response = await this.#http.get(url);
+    let response;
+    for (let attempt = 0; ; attempt += 1) {
+      if (this.#pauseMs > 0) await this.#sleep(this.#pauseMs);
+      response = await this.#http.get(url);
+      const wait = BUSY_WAITS_MS[attempt];
+      if (wait === void 0 || response.status !== 429 && response.status < 500) break;
+      await this.#sleep(wait);
+    }
     if (response.status === 403 || response.status === 404) return UNAVAILABLE;
     if (response.status < 200 || response.status >= 300) {
       throw new Error(`GET ${url} failed with ${response.status}`);
@@ -614,6 +708,35 @@ var D2LClient = class {
   fetch(capability, params = {}) {
     return this.#getJson(endpointUrl(capability, params, this.#origin));
   }
+  /** The body of an Avenue page, or UNAVAILABLE when the account may not open it. */
+  async fetchPage(path) {
+    if (this.#pauseMs > 0) await this.#sleep(this.#pauseMs);
+    const response = await this.#http.get(`${this.#origin}${path}`);
+    if (response.status === 403 || response.status === 404) return UNAVAILABLE;
+    if (response.status < 200 || response.status >= 300) throw new Error(`GET ${path} failed with ${response.status}`);
+    return response.body;
+  }
+  /** Every item of a list, following `Next` when the answer comes in pages. */
+  async fetchList(capability, params = {}) {
+    const items = [];
+    let url = endpointUrl(capability, params, this.#origin);
+    for (let pages = 0; url !== null; pages += 1) {
+      if (pages >= MAX_LIST_PAGES) throw new Error(`${capability} did not end after ${MAX_LIST_PAGES} pages`);
+      const page2 = await this.#getJson(url);
+      if (page2 === UNAVAILABLE) return UNAVAILABLE;
+      if (Array.isArray(page2)) return [...items, ...page2];
+      const { Objects, Items, Next } = page2;
+      const found = Objects ?? Items;
+      if (Array.isArray(found)) items.push(...found);
+      url = null;
+      if (typeof Next === "string" && Next !== "") {
+        const next = new URL(Next, this.#origin);
+        if (next.origin !== new URL(this.#origin).origin) throw new Error(`${capability} continues on another site`);
+        url = next.href;
+      }
+    }
+    return items;
+  }
   /**
    * Follows `PagingInfo.Bookmark` to the end. Every page is returned so the
    * caller can parse them uniformly; an unavailable capability yields nothing.
@@ -625,10 +748,10 @@ var D2LClient = class {
       const url = endpointUrl(capability, params, this.#origin);
       const separator = url.includes("?") ? "&" : "?";
       const paged = bookmark === null ? url : `${url}${separator}bookmark=${encodeURIComponent(bookmark)}`;
-      const page = await this.#getJson(paged);
-      if (page === UNAVAILABLE) return pages;
-      pages.push(page);
-      bookmark = nextBookmark(page);
+      const page2 = await this.#getJson(paged);
+      if (page2 === UNAVAILABLE) return pages;
+      pages.push(page2);
+      bookmark = nextBookmark(page2);
       if (bookmark === null) return pages;
     }
   }
@@ -666,6 +789,377 @@ function countSkips(skips) {
   return total;
 }
 
+// vendor/avenue-core/d2l/records.ts
+var import_node_crypto = require("node:crypto");
+var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var dict = (value) => isRecord2(value) ? value : {};
+var list = (value) => Array.isArray(value) ? value.filter(isRecord2) : [];
+var text = (value) => typeof value === "string" ? value.trim() : "";
+var num = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
+var idOf = (value) => typeof value === "number" ? String(value) : text(value);
+function objects(raw) {
+  return Array.isArray(raw) ? list(raw) : list(dict(raw)["Objects"] ?? dict(raw)["Items"]);
+}
+var escape = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function rich(value) {
+  const outer = dict(value);
+  if (outer["IsDisplayed"] === false) return "";
+  const inner = isRecord2(outer["Text"]) ? outer["Text"] : outer;
+  const html = text(inner["Html"]);
+  if (html !== "") return html;
+  return text(inner["Text"]) === "" ? "" : `<p>${escape(text(inner["Text"])).replace(/\r?\n/g, "<br>")}</p>`;
+}
+var amount = (value) => {
+  const n = num(value);
+  return n === null ? null : String(Math.round((n + Number.EPSILON) * 100) / 100);
+};
+var outOf = (top, bottom) => {
+  const a = amount(top);
+  const b = amount(bottom);
+  return a === null ? null : b === null ? a : `${a} / ${b}`;
+};
+var DATE = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Toronto",
+  weekday: "short",
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false
+});
+var date = (value) => {
+  const at = Date.parse(text(value));
+  return Number.isFinite(at) ? DATE.format(at) : "";
+};
+var section = (heading, body) => body === "" ? "" : `<h2>${escape(heading)}</h2>
+${body}
+`;
+var facts = (rows) => rows.filter(([, value]) => value !== null && value !== "").map(([name, value]) => `<p><b>${escape(name)}:</b> ${escape(value ?? "")}</p>`).join("\n");
+var anchor = (label, url) => `<a href="${escape(url)}">${escape(label === "" ? url : label)}</a>`;
+var bullets = (items) => items.length === 0 ? "" : `<ul>
+${items.map((item) => `<li>${item}</li>`).join("\n")}
+</ul>`;
+var table = (head, rows) => rows.length === 0 ? "" : `<table>
+<tr>${head.map((cell) => `<th>${escape(cell)}</th>`).join("")}</tr>
+${rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("\n")}
+</table>`;
+var STYLE = "body{font:15px/1.5 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem;color:#222;background:#fff}table{border-collapse:collapse}th,td{border:1px solid #ccc;padding:.3rem .6rem;text-align:left;vertical-align:top}";
+function page(source, draft) {
+  const origin = source.origin ?? AVENUE_ORIGIN;
+  const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><base href="${origin}/"><title>${escape(draft.title)}</title><style>${STYLE}</style></head>
+<body>
+<h1>${escape(draft.title)}</h1>
+<p>${escape(source.courseName)}. ${anchor("Open on Avenue", `${origin}${draft.address}`)}</p>
+${draft.body}</body></html>
+`;
+  return {
+    id: draft.id,
+    orgUnitId: source.orgUnitId,
+    kind: draft.kind,
+    title: draft.title,
+    modulePath: draft.modulePath,
+    downloadUrl: null,
+    inlineBody: html,
+    revision: (0, import_node_crypto.createHash)("sha256").update(html).digest("hex").slice(0, 16),
+    suggestedFileName: `${draft.title}.html`
+  };
+}
+var CATEGORY = 9;
+function parseGrades(rawItems, rawValues, rawCategories) {
+  const values = new Map(objects(rawValues).map((value) => [idOf(value["GradeObjectIdentifier"]), value]));
+  const categories = new Map(objects(rawCategories).map((category) => [idOf(category["Id"]), category]));
+  const row = (id2, name, category, isTotal, item) => {
+    const value = dict(values.get(id2));
+    values.delete(id2);
+    return {
+      id: id2,
+      name,
+      category,
+      isTotal,
+      grade: text(value["DisplayedGrade"]) || null,
+      points: outOf(value["PointsNumerator"], value["PointsDenominator"]),
+      weight: outOf(value["WeightedNumerator"], value["WeightedDenominator"]),
+      maxPoints: num(item["MaxPoints"]),
+      itemWeight: num(item["Weight"]),
+      comment: rich(value["Comments"]),
+      description: rich(item["Description"]),
+      updatedAt: text(value["LastModified"]) || null
+    };
+  };
+  const rows = [];
+  const items = objects(rawItems).filter((item) => item["IsHidden"] !== true && idOf(item["Id"]) !== "");
+  const inCategory = (id2) => items.filter((item) => idOf(item["CategoryId"]) === id2);
+  for (const [id2, category] of categories) {
+    const name = text(category["Name"]);
+    rows.push(row(id2, name, null, true, category));
+    for (const item of inCategory(id2)) rows.push(row(idOf(item["Id"]), text(item["Name"]), name, false, item));
+  }
+  for (const item of items) {
+    if (!categories.has(idOf(item["CategoryId"]))) rows.push(row(idOf(item["Id"]), text(item["Name"]), null, false, item));
+  }
+  for (const [id2, value] of [...values]) rows.push(row(id2, text(value["GradeObjectName"]), null, value["GradeObjectType"] === CATEGORY, {}));
+  return rows;
+}
+function gradesTopic(source, rows, final) {
+  const finalRow = dict(final);
+  const finalMark = text(finalRow["DisplayedGrade"]);
+  if (rows.length === 0 && finalMark === "") return null;
+  const body = [
+    finalMark === "" ? "" : facts([["Final grade", `${finalMark}${outOf(finalRow["PointsNumerator"], finalRow["PointsDenominator"]) === null ? "" : ` (${outOf(finalRow["PointsNumerator"], finalRow["PointsDenominator"])})`}`]]),
+    table(["Item", "Grade", "Points", "Weight achieved", "Out of", "Item weight", "Comments"], rows.map((row) => [
+      row.isTotal ? `<b>${escape(row.name)}</b> (category)` : escape(row.name),
+      escape(row.grade ?? "No grade yet"),
+      escape(row.points ?? ""),
+      escape(row.weight ?? ""),
+      escape(amount(row.maxPoints) ?? ""),
+      escape(amount(row.itemWeight) ?? ""),
+      row.comment
+    ]))
+  ].join("\n");
+  return page(source, { id: "grades", kind: "grades", title: "Grades", modulePath: [], address: `/d2l/lms/grades/my_grades/main.d2l?ou=${source.orgUnitId}`, body });
+}
+function rubricHtml(rubric, outcomes) {
+  const given = new Map(outcomes.map((outcome) => [idOf(outcome["CriterionId"]), outcome]));
+  const groups = list(rubric["CriteriaGroups"]).map((group) => {
+    const levels = list(group["Levels"]);
+    const rows = list(group["Criteria"]).map((criterion) => {
+      const outcome = dict(given.get(idOf(criterion["Id"])));
+      const cells = list(criterion["Cells"]).map((cell, index) => {
+        const level = levels.find((item) => idOf(item["Id"]) === idOf(cell["LevelId"])) ?? levels[index] ?? {};
+        const isGiven = idOf(outcome["LevelId"]) !== "" && idOf(outcome["LevelId"]) === idOf(level["Id"]);
+        const points = amount(cell["Points"] ?? level["Points"]);
+        return `${isGiven ? "<b>Given:</b> " : ""}${escape(text(level["Name"]))}${points === null ? "" : ` (${points})`} ${rich(cell["Description"])}`;
+      });
+      const score = amount(outcome["Score"]);
+      return [`<b>${escape(text(criterion["Name"]))}</b>${score === null ? "" : ` Score: ${score}`} ${rich(outcome["Feedback"])}`, cells.join("<br>\n")];
+    });
+    return `${text(group["Name"]) === "" ? "" : `<h3>${escape(text(group["Name"]))}</h3>
+`}${table(["Criterion", "Levels"], rows)}`;
+  });
+  return `${rich(rubric["Description"])}
+${groups.join("\n")}`;
+}
+function assignmentTopic(source, folder, rawSubmissions, groupId = "0", historyFiles = []) {
+  const id2 = idOf(folder["Id"]);
+  const name = text(folder["Name"]);
+  if (id2 === "" || name === "") return null;
+  const { orgUnitId } = source;
+  const availability = dict(folder["Availability"]);
+  const assessment = dict(folder["Assessment"]);
+  const entries = Array.isArray(rawSubmissions) ? list(rawSubmissions) : [];
+  const feedback = entries.map((entry) => dict(entry["Feedback"])).filter((item) => Object.keys(item).length > 0);
+  const marked = feedback.flatMap((item) => list(item["RubricAssessments"]));
+  const submissions = entries.flatMap((entry) => list(entry["Submissions"])).map((submission) => `${escape(date(submission["SubmissionDate"]))} ${list(submission["Files"]).map((file) => escape(text(file["FileName"]))).join(", ")} ${rich(submission["Comment"])}`.trim());
+  const body = [
+    facts([
+      ["Due", date(folder["DueDate"])],
+      ["Opens", date(availability["StartDate"])],
+      ["Closes", date(availability["EndDate"])],
+      ["Out of", amount(assessment["ScoreDenominator"])]
+    ]),
+    section("Instructions", rich(folder["CustomInstructions"])),
+    section("Attachments", bullets([
+      ...list(folder["Attachments"]).map((file) => escape(text(file["FileName"]))),
+      ...list(folder["LinkAttachments"]).map((link) => anchor(text(link["LinkName"]), text(link["Href"])))
+    ])),
+    section("Your submissions", bullets([...submissions, ...historyFiles.map((file) => `${escape(date(file.submittedAt))} ${anchor(file.name, file.url)}`)])),
+    ...feedback.map((item) => section("Feedback", [
+      facts([["Score", outOf(item["Score"], assessment["ScoreDenominator"])]]),
+      rich(item["Feedback"]),
+      bullets([...list(item["Files"]).map((file) => escape(text(file["FileName"]))), ...list(item["Links"]).map((link) => anchor(text(link["LinkName"]), text(link["Href"])))])
+    ].filter((part) => part !== "").join("\n"))),
+    ...list(assessment["Rubrics"]).map((rubric) => {
+      const outcome = marked.filter((item) => idOf(item["RubricId"]) === idOf(rubric["RubricId"])).flatMap((item) => list(item["CriteriaOutcome"]));
+      return section(`Rubric: ${text(rubric["Name"])}`, rubricHtml(rubric, outcome));
+    }),
+    `<p>${anchor("Submission history on Avenue", historyAddress(orgUnitId, id2, groupId))}. ${anchor("Feedback on Avenue (opening it marks it as read)", `/d2l/lms/dropbox/user/folder_user_view_feedback.d2l?db=${id2}&grpid=${groupId}&ou=${orgUnitId}`)}.</p>
+`
+  ].join("\n");
+  return page(source, { id: `dropbox-${id2}`, kind: "assignment", title: name, modulePath: ["Assignments", name], address: `/d2l/lms/dropbox/user/folder_submit_files.d2l?db=${id2}&ou=${orgUnitId}`, body });
+}
+var historyAddress = (orgUnitId, folderId, groupId = "0") => `/d2l/lms/dropbox/user/folders_history.d2l?db=${folderId}&grpid=${groupId}&ou=${orgUnitId}`;
+var foldersPage = (orgUnitId) => `/d2l/lms/dropbox/user/folders_list.d2l?ou=${orgUnitId}&isprv=0`;
+function parseTeams(html, rawFolders) {
+  const setOf = new Map(objects(rawFolders).map((folder) => [idOf(folder["Id"]), idOf(folder["GroupTypeId"])]));
+  const teams = /* @__PURE__ */ new Map();
+  for (const [, folderId = "", groupId = ""] of html.matchAll(/[?&;]db=(\d+)(?:&amp;|&)grpid=([1-9]\d*)/g)) {
+    const groupSet = setOf.get(folderId);
+    if (groupSet !== void 0 && groupSet !== "") teams.set(groupSet, groupId);
+  }
+  return teams;
+}
+var unescape = (value) => value.replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+function parseHistoryFiles(html, orgUnitId, folderId, folderName, origin = AVENUE_ORIGIN) {
+  const found = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const row of html.split(/<tr\b/i).slice(1)) {
+    const when = /\b([A-Z][a-z]{2} \d{1,2}, \d{4} \d{1,2}:\d{2} [AP]M)\b/.exec(row.replace(/<[^>]+>/g, " ").replace(/&nbsp;|\s+/g, " "))?.[1];
+    const at = when === void 0 ? Number.NaN : Date.parse(when);
+    const submittedAt = Number.isFinite(at) ? new Date(at).toISOString() : null;
+    for (const match of row.matchAll(/["'](\/d2l\/common\/viewFile\.d2lfile\/Database\/([^/"']+)\/([^/"'?]+)\?[^"']*)["']/g)) {
+      const [, path = "", rawId = "", rawName = ""] = match;
+      let fileId = rawId;
+      let name = rawName;
+      try {
+        name = decodeURIComponent(unescape(rawName));
+      } catch {
+      }
+      const plain = Buffer.from(decodeURIComponent(rawId), "base64").toString("latin1");
+      if (/^\d+$/.test(plain)) fileId = plain;
+      if (seen.has(fileId)) continue;
+      seen.add(fileId);
+      found.push({
+        submittedAt,
+        topic: {
+          id: `dropbox-${folderId}-submission-${fileId}`,
+          orgUnitId,
+          kind: "assignment-submission",
+          title: name,
+          modulePath: ["Assignments", folderName],
+          downloadUrl: `${origin}${unescape(path)}`,
+          inlineBody: null,
+          revision: submittedAt,
+          suggestedFileName: name
+        }
+      });
+    }
+  }
+  return found;
+}
+function quizTopics(source, raw) {
+  const { orgUnitId } = source;
+  return objects(raw).filter((quiz) => idOf(quiz["QuizId"]) !== "" && text(quiz["Name"]) !== "").map((quiz) => {
+    const id2 = idOf(quiz["QuizId"]);
+    const attempts = dict(quiz["AttemptsAllowed"]);
+    const limit = dict(quiz["SubmissionTimeLimit"]);
+    return page(source, {
+      id: `quiz-${id2}`,
+      kind: "quiz",
+      title: text(quiz["Name"]),
+      modulePath: ["Quizzes"],
+      address: `/d2l/lms/quizzing/user/quiz_summary.d2l?ou=${orgUnitId}&qi=${id2}`,
+      body: [
+        facts([
+          ["Due", date(quiz["DueDate"])],
+          ["Opens", date(quiz["StartDate"])],
+          ["Closes", date(quiz["EndDate"])],
+          ["Attempts allowed", attempts["IsUnlimited"] === true ? "Unlimited" : amount(attempts["NumberOfAttemptsAllowed"])],
+          ["Time limit", num(limit["TimeLimitValue"]) === null ? null : `${amount(limit["TimeLimitValue"])} minutes${limit["IsEnforced"] === true ? "" : " (suggested, not enforced)"}`]
+        ]),
+        section("Description", rich(quiz["Description"])),
+        section("Instructions", rich(quiz["Instructions"])),
+        rich(quiz["Header"]),
+        rich(quiz["Footer"]),
+        `<p>${anchor("Your attempts on Avenue", `/d2l/lms/quizzing/user/quiz_submissions.d2l?ou=${orgUnitId}&qi=${id2}`)}</p>
+`
+      ].join("\n")
+    });
+  });
+}
+function surveyTopics(source, raw) {
+  return objects(raw).filter((survey) => idOf(survey["SurveyId"]) !== "" && text(survey["Name"]) !== "").map((survey) => page(source, {
+    id: `survey-${idOf(survey["SurveyId"])}`,
+    kind: "survey",
+    title: text(survey["Name"]),
+    modulePath: ["Surveys"],
+    address: `/d2l/lms/survey/user/surveys_list.d2l?ou=${source.orgUnitId}`,
+    body: [
+      facts([["Opens", date(survey["StartDate"])], ["Closes", date(survey["EndDate"])]]),
+      section("Description", rich(survey["Description"])),
+      section("Message after submitting", rich(survey["Submission"])),
+      rich(survey["Footer"])
+    ].join("\n")
+  }));
+}
+function checklistTopic(source, checklist, rawItems) {
+  const id2 = idOf(checklist["ChecklistId"]);
+  const name = text(checklist["Name"]);
+  if (id2 === "" || name === "") return null;
+  return page(source, {
+    id: `checklist-${id2}`,
+    kind: "checklist",
+    title: name,
+    modulePath: ["Checklists"],
+    address: `/d2l/lms/checklist/checklists.d2l?ou=${source.orgUnitId}`,
+    body: [
+      rich(checklist["Description"]),
+      bullets(objects(rawItems).map((item) => `${escape(text(item["Name"]))}${date(item["DueDate"]) === "" ? "" : ` (due ${escape(date(item["DueDate"]))})`} ${rich(item["Description"])}`))
+    ].join("\n")
+  });
+}
+function parseEvents(raw, orgUnitId) {
+  return objects(raw).filter((event) => idOf(event["CalendarEventId"]) !== "" && text(event["StartDateTime"] ?? event["StartDay"]) !== "" && ["", orgUnitId].includes(idOf(event["OrgUnitId"]))).map((event) => ({
+    id: idOf(event["CalendarEventId"]),
+    orgUnitId,
+    title: text(event["Title"]),
+    startsAt: text(event["StartDateTime"] ?? event["StartDay"]),
+    endsAt: text(event["EndDateTime"] ?? event["EndDay"]) || null,
+    isAllDay: event["IsAllDayEvent"] === true,
+    location: text(event["LocationName"]),
+    description: typeof event["Description"] === "string" ? event["Description"].trim() : rich(event["Description"]),
+    url: text(dict(event["AssociatedEntity"])["Link"]) || text(event["CalendarEventViewUrl"])
+  })).sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.id.localeCompare(b.id));
+}
+function calendarTopic(source, events) {
+  if (events.length === 0) return null;
+  return page(source, {
+    id: "calendar",
+    kind: "calendar",
+    title: "Calendar",
+    modulePath: [],
+    address: `/d2l/le/calendar/${source.orgUnitId}`,
+    body: `${table(["Starts", "Ends", "Event", "Where", "Details"], events.map((event) => [
+      escape(event.isAllDay ? `${date(event.startsAt).replace(/,? \d{2}:\d{2}$/, "")} (all day)` : date(event.startsAt)),
+      escape(event.isAllDay ? "" : date(event.endsAt)),
+      event.url === "" ? escape(event.title) : anchor(event.title, event.url),
+      escape(event.location),
+      event.description
+    ]))}
+`
+  });
+}
+function overviewTopic(source, rawOverview, rawToc) {
+  const { orgUnitId } = source;
+  const overview = dict(rawOverview);
+  const intro = rich(overview["Description"]);
+  const outline = (modules) => bullets(modules.filter((module2) => module2["IsHidden"] !== true).map((module2) => {
+    const topics = list(module2["Topics"]).filter((topic) => topic["IsHidden"] !== true);
+    const due = (item) => date(item["DueDate"] ?? item["EndDateTime"]) === "" ? "" : ` (${item["DueDate"] ? "due" : "closes"} ${escape(date(item["DueDate"] ?? item["EndDateTime"]))})`;
+    return `<b>${escape(text(module2["Title"]))}</b>${due(module2)}${rich(module2["Description"])}${bullets(topics.map((topic) => `${anchor(text(topic["Title"]), `/d2l/le/lessons/${orgUnitId}/topics/${idOf(topic["TopicId"] ?? topic["Id"])}`)}${due(topic)}${rich(topic["Description"])}`))}${outline(list(module2["Modules"]))}`;
+  }));
+  const contents = outline(list(dict(rawToc)["Modules"]));
+  if (intro === "" && contents === "" && overview["HasAttachment"] !== true) return null;
+  return page(source, {
+    id: "overview",
+    kind: "overview",
+    title: "Course overview",
+    modulePath: [],
+    address: `/d2l/le/lessons/${orgUnitId}`,
+    body: [
+      section("Introduction", `${intro}${overview["HasAttachment"] === true ? `<p>${anchor("Attached file", `/d2l/api/le/1.99/${orgUnitId}/overview/attachment`)}</p>` : ""}`),
+      section("Contents", contents)
+    ].join("\n")
+  });
+}
+function discussionTopic(source, forum, topic) {
+  const forumId = idOf(forum["ForumId"] ?? forum["Id"]);
+  const id2 = idOf(topic["TopicId"] ?? topic["Id"]);
+  const name = text(topic["Name"]) || text(topic["Title"]);
+  const body = [section("About this forum", rich(forum["Description"])), section("About this topic", rich(topic["Description"]))].join("");
+  if (id2 === "" || name === "" || body === "") return null;
+  return page(source, {
+    id: `topic-${id2}`,
+    kind: "discussion",
+    title: `About ${name}`,
+    modulePath: ["Discussions", text(forum["Name"]), name],
+    address: `/d2l/le/${source.orgUnitId}/discussions/topics/${id2}/View?forumId=${forumId}`,
+    body: `${body}
+`
+  });
+}
+
 // vendor/avenue-core/d2l/crawler.ts
 var MAX_MODULE_DEPTH = 12;
 var D2LCrawler = class {
@@ -683,7 +1177,7 @@ var D2LCrawler = class {
   async listCourses() {
     const pages = await this.#client.fetchAllPages("enrollments");
     const ledger = new SkipLedger();
-    return pages.flatMap((page) => parseCourses(page, ledger));
+    return pages.flatMap((page2) => parseCourses(page2, ledger));
   }
   /**
    * The full result of one course's crawl: what it found AND what it could not
@@ -698,9 +1192,10 @@ var D2LCrawler = class {
     topics.push(...await this.#crawlAnnouncements(orgUnitId, ledger));
     const deadlines = [];
     const ignored = [];
-    topics.push(...await this.#crawlAssignments(orgUnitId, ledger, deadlines, ignored, true));
+    topics.push(...await this.#crawlAssignments(course, ledger, deadlines, ignored, true));
     deadlines.push(...await this.#crawlDueDates(orgUnitId, ledger, ignored));
-    topics.push(...await this.#crawlDiscussions(orgUnitId, ledger));
+    topics.push(...await this.#crawlDiscussions(course, ledger));
+    topics.push(...await this.#crawlRecords(course, ledger));
     return {
       topics: topics.filter((topic) => this.#wants(topic.kind)),
       skips: ledger.entries,
@@ -717,9 +1212,77 @@ var D2LCrawler = class {
     const ledger = new SkipLedger();
     const deadlines = [];
     const ignored = [];
-    await this.#crawlAssignments(orgUnitId, ledger, deadlines, ignored, false);
+    await this.#crawlAssignments(course, ledger, deadlines, ignored, false);
     deadlines.push(...await this.#crawlDueDates(orgUnitId, ledger, ignored));
     return { topics: [], skips: ledger.entries, deadlines: deadlines.map((item) => this.#withUrl(item)), ignored };
+  }
+  #source(course) {
+    return { orgUnitId: course.orgUnitId, courseName: course.name, ...this.#origin === void 0 ? {} : { origin: this.#origin } };
+  }
+  async #list(capability, params, ledger) {
+    const found = await this.#optional(() => this.#client.fetchList(capability, params));
+    if (found !== UNAVAILABLE) return found;
+    ledger.note("capability-unavailable", capability);
+    return [];
+  }
+  /** The grade book, or null when this course keeps its items or its marks closed: items alone would read as "no grade yet". */
+  async #gradeBook(orgUnitId, ledger) {
+    const items = await this.#optional(() => this.#client.fetchList("gradeItems", { orgUnitId }));
+    const values = await this.#optional(() => this.#client.fetchList("gradeValues", { orgUnitId }));
+    if (items === UNAVAILABLE || values === UNAVAILABLE) {
+      ledger.note("capability-unavailable", "grades");
+      return null;
+    }
+    const categories = await this.#list("gradeCategories", { orgUnitId }, ledger);
+    const final = await this.#optional(() => this.#client.fetch("finalGrade", { orgUnitId }));
+    return { rows: parseGrades(items, values, categories), final: final === UNAVAILABLE ? null : final };
+  }
+  async readGrades(course) {
+    return this.#gradeBook(course.orgUnitId, new SkipLedger());
+  }
+  async readEvents(course) {
+    return parseEvents(await this.#list("courseEvents", { orgUnitId: course.orgUnitId }, new SkipLedger()), course.orgUnitId);
+  }
+  /** Grades, quizzes, surveys, checklists, the calendar and the outline: one page each, written from D2L's data. */
+  async #crawlRecords(course, ledger) {
+    const { orgUnitId } = course;
+    const source = this.#source(course);
+    const found = [];
+    const write = async (kind, make) => {
+      if (!this.#wants(kind)) return;
+      try {
+        await make();
+      } catch (error) {
+        if (!(error instanceof Error) || !/failed with (429|5\d\d)/.test(error.message)) throw error;
+        ledger.note("server-error", kind);
+      }
+    };
+    await write("grades", async () => {
+      const book = await this.#gradeBook(orgUnitId, ledger);
+      if (book !== null) found.push(gradesTopic(source, book.rows, book.final));
+    });
+    await write("quiz", async () => {
+      found.push(...quizTopics(source, await this.#list("quizzes", { orgUnitId }, ledger)));
+    });
+    await write("survey", async () => {
+      found.push(...surveyTopics(source, await this.#list("surveys", { orgUnitId }, ledger)));
+    });
+    await write("checklist", async () => {
+      for (const checklist of objects(await this.#list("checklists", { orgUnitId }, ledger))) {
+        const checklistId = String(checklist["ChecklistId"] ?? "");
+        if (checklistId !== "") found.push(checklistTopic(source, checklist, await this.#list("checklistItems", { orgUnitId, checklistId }, ledger)));
+      }
+    });
+    await write("calendar", async () => {
+      found.push(calendarTopic(source, parseEvents(await this.#list("courseEvents", { orgUnitId }, ledger), orgUnitId)));
+    });
+    await write("overview", async () => {
+      const overview = await this.#optional(() => this.#client.fetch("overview", { orgUnitId }));
+      const toc = await this.#optional(() => this.#client.fetch("contentToc", { orgUnitId }));
+      if (toc === UNAVAILABLE) ledger.note("capability-unavailable", "contentToc");
+      found.push(overviewTopic(source, overview === UNAVAILABLE ? null : overview, toc === UNAVAILABLE ? null : toc));
+    });
+    return found.filter((topic) => topic !== null);
   }
   /** The deadline's own page on Avenue, from the ids in its key. */
   #withUrl(deadline) {
@@ -732,8 +1295,8 @@ var D2LCrawler = class {
       quiz: `/d2l/lms/quizzing/user/quiz_summary.d2l?ou=${orgUnitId}&qi=${key}`,
       calendar: `/d2l/le/calendar/${orgUnitId}/event/${key}/detailsview`
     };
-    const page = pages[kind ?? ""];
-    return page === void 0 ? deadline : { ...deadline, url: `${origin}${page}` };
+    const page2 = pages[kind ?? ""];
+    return page2 === void 0 ? deadline : { ...deadline, url: `${origin}${page2}` };
   }
   async listTopics(course) {
     return (await this.crawlCourse(course)).topics;
@@ -787,24 +1350,35 @@ var D2LCrawler = class {
     }
     return parseAnnouncements(news, orgUnitId, this.#origin);
   }
-  async #crawlAssignments(orgUnitId, ledger, deadlines, ignored, withTopics) {
+  async #crawlAssignments(course, ledger, deadlines, ignored, withTopics) {
+    const { orgUnitId } = course;
     const raw = await this.#client.fetch("dropboxFolders", { orgUnitId });
     if (raw === UNAVAILABLE) {
       ledger.note("capability-unavailable", "dropboxFolders");
       return [];
     }
     const topics = [];
+    let teams = null;
+    const details = new Map(objects(raw).map((folder) => [String(folder["Id"]), folder]));
     for (const folder of parseAssignmentFolders(raw, orgUnitId, this.#origin)) {
       if (withTopics) topics.push(...folder.attachments);
       const submissions = await this.#client.fetch("dropboxSubmissions", {
         orgUnitId,
         folderId: folder.id
       });
-      if (submissions === UNAVAILABLE) {
+      const groupSet = String(details.get(folder.id)?.["GroupTypeId"] ?? "");
+      if (submissions === UNAVAILABLE && groupSet !== "" && teams === null) {
+        const listed = await this.#optional(() => this.#client.fetchPage(foldersPage(orgUnitId)), /failed with [45]\d\d/);
+        teams = listed === UNAVAILABLE ? /* @__PURE__ */ new Map() : parseTeams(listed, raw);
+      }
+      const groupId = teams?.get(groupSet) ?? "0";
+      const page2 = submissions === UNAVAILABLE ? await this.#optional(() => this.#client.fetchPage(historyAddress(orgUnitId, folder.id, groupId)), /failed with [45]\d\d/) : UNAVAILABLE;
+      const history = typeof page2 === "string" ? parseHistoryFiles(page2, orgUnitId, folder.id, folder.name, this.#origin) : [];
+      if (submissions === UNAVAILABLE && page2 === UNAVAILABLE) {
         ledger.note("capability-unavailable", `dropboxSubmissions folder ${folder.id}`);
       }
       if (folder.dueDate !== null) {
-        const submittedAt = submissions === UNAVAILABLE ? null : latestSubmissionDate(submissions);
+        const submittedAt = submissions === UNAVAILABLE ? history.length === 0 ? null : history.map((item) => item.submittedAt ?? "").sort().pop() || UNDATED_SUBMISSION : latestSubmissionDate(submissions);
         deadlines.push({
           id: `dropbox-${folder.id}`,
           orgUnitId,
@@ -815,34 +1389,42 @@ var D2LCrawler = class {
       } else {
         ignored.push(`${folder.name} (assignment folder with no due date)`);
       }
-      if (withTopics && submissions !== UNAVAILABLE) {
-        topics.push(...parseSubmissions(submissions, orgUnitId, folder.id, folder.name, this.#origin));
-      }
+      if (!withTopics) continue;
+      if (submissions !== UNAVAILABLE) topics.push(...parseSubmissions(submissions, orgUnitId, folder.id, folder.name, this.#origin));
+      topics.push(...history.map((item) => item.topic));
+      const record = assignmentTopic(
+        this.#source(course),
+        details.get(folder.id) ?? {},
+        submissions === UNAVAILABLE ? null : submissions,
+        groupId,
+        history.map((item) => ({ name: item.topic.title, url: item.topic.downloadUrl ?? "", submittedAt: item.submittedAt }))
+      );
+      if (record !== null) topics.push(record);
     }
     return topics;
   }
-  /** A route nobody has watched respond: any 4xx means "not offered here", while a lapsed session still throws. */
-  async #optional(capability, params) {
+  /** A route a course may not offer: any 4xx means "not here", while a lapsed session still throws. */
+  async #optional(ask, tolerated = /failed with 4(?!29)\d\d/) {
     try {
-      return await this.#client.fetch(capability, params);
+      return await ask();
     } catch (error) {
-      if (error instanceof Error && /failed with 4\d\d/.test(error.message)) return UNAVAILABLE;
+      if (error instanceof Error && tolerated.test(error.message)) return UNAVAILABLE;
       throw error;
     }
   }
-  /** Quiz and course-calendar due dates. Both are unverified routes, so a refusal just skips them. */
+  /** Quiz and course-calendar due dates. A course without the tool is just skipped. */
   async #crawlDueDates(orgUnitId, ledger, ignored) {
     const found = [];
-    const quizzes = await this.#optional("quizzes", { orgUnitId });
+    const quizzes = await this.#optional(() => this.#client.fetchList("quizzes", { orgUnitId }));
     if (quizzes === UNAVAILABLE) ledger.note("capability-unavailable", "quizzes");
     else found.push(...parseQuizDeadlines(quizzes).map((item) => ({ ...item, orgUnitId })));
     const day = 24 * 60 * 60 * 1e3;
     const now = Date.now();
-    const events = await this.#optional("calendarEvents", {
+    const events = await this.#optional(() => this.#client.fetchList("calendarEvents", {
       orgUnitId,
       from: new Date(now - 7 * day).toISOString(),
       to: new Date(now + 180 * day).toISOString()
-    });
+    }));
     if (events === UNAVAILABLE) ledger.note("capability-unavailable", "calendarEvents");
     else {
       found.push(...parseCalendarDeadlines(events).map((item) => ({ ...item, orgUnitId })));
@@ -850,13 +1432,15 @@ var D2LCrawler = class {
     }
     return found;
   }
-  async #crawlDiscussions(orgUnitId, ledger) {
+  async #crawlDiscussions(course, ledger) {
+    const { orgUnitId } = course;
     const raw = await this.#client.fetch("discussionForums", { orgUnitId });
     if (raw === UNAVAILABLE) {
       ledger.note("capability-unavailable", "discussionForums");
       return [];
     }
     const topics = [];
+    const forums = new Map(objects(raw).map((forum) => [String(forum["ForumId"] ?? forum["Id"]), forum]));
     for (const forum of parseForums(raw)) {
       const rawTopics = await this.#client.fetch("discussionTopics", {
         orgUnitId,
@@ -866,7 +1450,10 @@ var D2LCrawler = class {
         ledger.note("capability-unavailable", `discussionTopics forum ${forum.id}`);
         continue;
       }
+      const about = new Map(objects(rawTopics).map((topic) => [String(topic["TopicId"] ?? topic["Id"]), topic]));
       for (const discussion of parseDiscussionTopics(rawTopics)) {
+        const description = discussionTopic(this.#source(course), forums.get(forum.id) ?? {}, about.get(discussion.id) ?? {});
+        if (description !== null) topics.push(description);
         const posts = await this.#client.fetch("discussionPosts", {
           orgUnitId,
           forumId: forum.id,
@@ -997,7 +1584,6 @@ function safeDownloadName(name) {
 
 // vendor/avenue-core/defaults.ts
 var MANIFEST_VERSION = 1;
-var MAX_ATTEMPTS = 3;
 var DEFAULT_SETTINGS = Object.freeze({
   downloadSubpath: "Avenue",
   flattenIntoFirstYear: true,
@@ -1014,7 +1600,15 @@ var DEFAULT_SETTINGS = Object.freeze({
     "assignment-feedback": true,
     announcement: true,
     "announcement-attachment": true,
-    discussion: true
+    discussion: true,
+    assignment: true,
+    grades: true,
+    quiz: true,
+    survey: true,
+    checklist: true,
+    calendar: true,
+    overview: true,
+    video: true
   })
 });
 var EMPTY_MANIFEST = Object.freeze({
@@ -1042,7 +1636,7 @@ function needsFetch(manifest, topic) {
   if (entry.status === "ok") {
     return entry.savedAs === null;
   }
-  return entry.attempts < MAX_ATTEMPTS;
+  return true;
 }
 function upsertEntry(manifest, entry) {
   const key = entryKey(entry.courseId, entry.kind, entry.topicId);
@@ -1171,7 +1765,7 @@ function mediaBucketFor(topic) {
 var SYLLABUS_PATTERN = /syllabus|course outline|course info/i;
 var TUTORIAL_PATTERN = /tutorial/i;
 function courseFolderFor(topic) {
-  if (topic.kind.startsWith("assignment-")) return "Assignments";
+  if (topic.kind === "assignment" || topic.kind.startsWith("assignment-")) return "Assignments";
   const haystack = [topic.title, ...topic.modulePath].join(" / ");
   if (SYLLABUS_PATTERN.test(haystack)) return "Syllabus";
   if (TUTORIAL_PATTERN.test(haystack)) return "Tutorials";
@@ -1192,7 +1786,9 @@ function plannedPath(course, topic, root) {
     case "file":
     case "link":
     case "html":
+    case "video":
       return buildPath([...splitSubpath(root), courseFolder, ...topic.modulePath, name]);
+    case "assignment":
     case "assignment-attachment":
     case "assignment-submission":
     case "assignment-feedback":
@@ -1216,8 +1812,17 @@ function plannedPath(course, topic, root) {
         ...topic.modulePath,
         name
       ]);
+    case "grades":
+    case "quiz":
+    case "survey":
+    case "checklist":
+    case "calendar":
+    case "overview":
+      return buildPath([...splitSubpath(root), courseFolder, COURSE_META_FOLDER, ...topic.modulePath, name]);
   }
 }
+var LIVE_KINDS = /* @__PURE__ */ new Set(["assignment", "grades", "quiz", "survey", "checklist", "calendar", "overview"]);
+var isLive = (kind) => LIVE_KINDS.has(kind);
 function plannedPathRouted(course, topic) {
   const name = safeDownloadName(topic.suggestedFileName ?? topic.title);
   const route = classifyTopic(topic, course);
@@ -1247,7 +1852,7 @@ function planCourse(course, topics, manifest, settings) {
     }
     const existing = manifest.entries[key];
     if (existing !== void 0) retrying += 1;
-    const path = existing !== void 0 && existing.revision === topic.revision ? existing.path : uniquePath(plannedPathForSettings(course, topic, settings), taken);
+    const path = existing !== void 0 && (isLive(topic.kind) || existing.revision === topic.revision) ? existing.path : uniquePath(plannedPathForSettings(course, topic, settings), taken);
     taken.add(path);
     planned.push({ topic, path });
   }
@@ -1312,6 +1917,7 @@ var ConcurrencyPool = class {
   courseFolderName,
   emptyManifest,
   isConfined,
+  isLive,
   keyOf,
   markCourseSynced,
   parseManifest,
