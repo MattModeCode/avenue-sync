@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 const { createApi, ApiError } = require('../src/app/api.cjs');
-const { toolList, ID_PATTERN, OPERATIONS, setLauncher, splitCourse, unreachable } = require('../src/app/cli.cjs');
+const { toolList, ID_PATTERN, OPERATIONS, setLauncher, splitCourse, TEXT, unreachable } = require('../src/app/cli.cjs');
 
 const CLI = path.join(__dirname, '..', 'src', 'app', 'cli.cjs');
 const TOKEN = 'a'.repeat(64);
@@ -363,4 +363,11 @@ test('a year is not a course id, and bulk download must name a course', async ()
     assert.match(refused.stderr, /name one course/);
     assert.equal(calls.length, 0);
   });
+});
+
+test('an answer with a hole in it says so', () => {
+  const gaps = ['DEMO 1A03 (announcements)'];
+  for (const text of [TEXT.news({ items: [], gaps }), TEXT.due({ items: [], days: 7, gaps }), TEXT.find({ topics: [], course: 'all courses', total: 3, gaps }), TEXT.grades({ courses: [], gaps }), TEXT.calendar({ items: [], gaps })]) assert.match(text, /Incomplete: .*DEMO 1A03 \(announcements\)/);
+  assert.doesNotMatch(TEXT.news({ items: [], gaps: [] }), /Incomplete/);
+  assert.match(TEXT.get({ downloaded: 0, saved: [], missing: [], unknown: ['100/survey/survey-40'] }), /not checked .*survey-40/);
 });

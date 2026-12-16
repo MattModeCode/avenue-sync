@@ -277,6 +277,8 @@ const day = (iso) => (iso ? new Date(iso).toLocaleDateString('en-CA') : '');
 const when2 = (iso) => (iso ? new Date(iso).toLocaleString('en-CA', { dateStyle: 'short', timeStyle: 'short', hour12: false }) : '');
 
 const linkList = (links = []) => (links.length ? `\n\nLinks:\n${links.map((link) => `${link.text || '(no text)'}: ${link.url.replace('https://avenue.cllmcmaster.ca', '')}`).join('\n')}` : '');
+// An answer with a hole in it must not read as "there is nothing".
+const gapLine = (d) => (d.gaps?.length ? `\nIncomplete: Avenue had an error for ${d.gaps.join('; ')}. Try again in a few minutes.` : '');
 const gradeLine = (g) => `${g.isTotal ? `${g.name} (category)` : `${g.category ? `${g.category} / ` : ''}${g.name}`}: ${[g.grade || 'no grade yet', g.points && `${g.points} points`, g.weight && `${g.weight} weight`].filter(Boolean).join(', ')}${g.comment ? ` | ${g.comment.replace(/\s*\n\s*/g, ' ')}` : ''}`;
 
 // Compact on purpose: these lines are what an assistant reads, so there is no padding and no repeated field names.
@@ -286,19 +288,19 @@ const TEXT = {
   signin: (d) => (d.state === 'signed-in' ? 'Signed in.' : d.state === 'waiting-mfa' ? `${d.detail} Then check status.` : `Not signed in (${d.state}): ${d.detail}`),
   courses: (rows) => (rows.length ? pad([['COURSE', 'ON', 'FILES', 'SIZE', 'LAST SYNC', 'NAME'], ...rows.map((c) => [c.code, c.enabled ? 'yes' : 'no', c.files, mb(c.bytes), when(c.lastSyncedAt), c.name])]) : 'No courses yet. Sign in first.'),
   find: (d) => {
-    if (!d.topics.length) return `Nothing matched in ${d.course} (${d.total} items).`;
+    if (!d.topics.length) return `Nothing matched in ${d.course} (${d.total} items).${gapLine(d)}`;
     const rows = d.topics.map((t) => `${t.id} ${t.downloaded ? 'have' : 'new'} ${t.kind} ${d.scope === 'all' ? `[${t.course}] ` : ''}${t.module ? `${t.module} / ${t.title}` : t.title}`);
-    return `${d.matched} of ${d.total} items in ${d.course}:\n${rows.join('\n')}${d.more ? `\n+${d.more} more (raise --limit)` : ''}`;
+    return `${d.matched} of ${d.total} items in ${d.course}:\n${rows.join('\n')}${d.more ? `\n+${d.more} more (raise --limit)` : ''}${gapLine(d)}`;
   },
   read: (d) => `${d.title} (${d.id})\n${d.path}\n${d.offset}-${d.offset + d.text.length} of ${d.chars} chars${d.next === null ? ' (end)' : `, continue with --offset ${d.next}`}\n\n${d.text}${linkList(d.links)}`,
-  page: (d) => `${d.title}\n${d.url}\n${d.offset}-${d.offset + d.text.length} of ${d.chars} chars${d.next === null ? ' (end)' : `, continue with --offset ${d.next}`}${d.complete ? '' : ' (the page was still loading)'}\n\n${d.text}${linkList(d.links)}`,
+  page: (d) => `${d.title}\n${d.url}\n${d.offset}-${d.offset + d.text.length} of ${d.chars} chars${d.next === null ? ' (end)' : `, continue with --offset ${d.next}`}${d.complete ? '' : ' (the page was still loading something, so parts may be missing)'}\n\n${d.text}${linkList(d.links)}`,
   save: (d) => `${d.alreadyHad ? 'Already on disk' : 'Saved'}: ${d.path}${d.complete === false ? '\nThe page was still loading, so this copy may be missing parts.' : ''}`,
   grep: (d) => `${d.hits.length ? d.hits.map((h) => `${h.id} [${h.course}] ${h.title}: ${h.snippet}`).join('\n') : 'No matches.'}\nSearched ${d.searched} files${d.skipped ? `, ${d.skipped} not searched (changed, unreadable or out of time)` : ''}.${d.unverified ? ' ' + d.unverified + ' older items need verification. Use read on an item or ask before syncing.' : ''}`,
-  due: (d) => (d.items.length ? d.items.map((i) => `${when2(i.dueAt)}  ${i.course}  ${i.title}`).join('\n') : `Nothing due in the next ${d.days} days.`),
-  news: (d) => (d.items.length ? `${d.items.map((i) => `${day(i.date)} ${i.id} [${i.course}] ${i.title}`).join('\n')}${d.more ? `\n+${d.more} more` : ''}` : 'No announcements.'),
-  grades: (d) => d.courses.map((c) => `${c.course}${c.final ? `, final grade ${c.final}` : ''}\n${c.items.length ? c.items.map(gradeLine).join('\n') : c.closed ? 'This course does not show grades.' : 'No grade items.'}`).join('\n\n'),
-  calendar: (d) => (d.items.length ? d.items.map((e) => `${e.isAllDay ? day(e.startsAt) : when2(e.startsAt)}  ${e.course}  ${e.title}${e.location ? ` (${e.location})` : ''}${e.description ? `: ${e.description.replace(/\s*\n\s*/g, ' ')}` : ''}`).join('\n') : 'Nothing on the calendar.') + (d.closed?.length ? `\nCalendar not open to your account: ${d.closed.join(', ')}.` : ''),
-  get: (d) => `Downloaded ${d.downloaded}, already on disk ${(d.adopted || 0) + (d.alreadyHad || 0)}${d.failed ? `, failed ${d.failed}` : ''}${d.missing?.length ? `, not found ${d.missing.length} (${d.missing.join(', ')})` : ''}.${d.saved.length ? `\n${d.saved.join('\n')}` : ''}`,
+  due: (d) => (d.items.length ? d.items.map((i) => `${when2(i.dueAt)}  ${i.course}  ${i.title}`).join('\n') : `Nothing due in the next ${d.days} days.`) + gapLine(d),
+  news: (d) => (d.items.length ? `${d.items.map((i) => `${day(i.date)} ${i.id} [${i.course}] ${i.title}`).join('\n')}${d.more ? `\n+${d.more} more` : ''}` : 'No announcements.') + gapLine(d),
+  grades: (d) => d.courses.map((c) => `${c.course}${c.final ? `, final grade ${c.final}` : ''}\n${c.items.length ? c.items.map(gradeLine).join('\n') : c.closed ? 'This course does not show grades.' : 'No grade items.'}`).join('\n\n') + gapLine(d),
+  calendar: (d) => (d.items.length ? d.items.map((e) => `${e.isAllDay ? day(e.startsAt) : when2(e.startsAt)}  ${e.course}  ${e.title}${e.location ? ` (${e.location})` : ''}${e.description ? `: ${e.description.replace(/\s*\n\s*/g, ' ')}` : ''}`).join('\n') : 'Nothing on the calendar.') + (d.closed?.length ? `\nCalendar not open to your account: ${d.closed.join(', ')}.` : '') + gapLine(d),
+  get: (d) => `Downloaded ${d.downloaded}, already on disk ${(d.adopted || 0) + (d.alreadyHad || 0)}${d.failed ? `, failed ${d.failed}` : ''}${d.missing?.length ? `, not found ${d.missing.length} (${d.missing.join(', ')})` : ''}${d.unknown?.length ? `, not checked because Avenue had an error ${d.unknown.length} (${d.unknown.join(', ')})` : ''}.${d.saved.length ? `\n${d.saved.join('\n')}` : ''}`,
   files: (rows) => (rows.length ? pad(rows.map((f) => [f.course, f.kind, f.title, f.path])) : 'No files yet.'),
   log: (events) => events.slice(-30).map((e) => `${new Date(e.time).toLocaleTimeString()}  ${e.message}`).join('\n'),
 };

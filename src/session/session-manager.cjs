@@ -433,7 +433,8 @@ function createSessionManager(deps) {
       markBlocked(site);
       return false;
     }
-    if (state === 'unknown') return false;
+    // With no answer from the server, the next check would ask the phone again straight away.
+    if (state === 'unknown') { if (run.sawMfa) scheduleRetry(account); return false; }
     if (signIn.status[site]?.value === 'signed-in') {
       // The pages say signed in and the server does not: retrying would only ask for approval again.
       stuck = { ...stuck, [site]: `Signed in, but ${titleOf(site)} still reports signed out.` };

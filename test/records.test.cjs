@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const a = require('../src/sync/avenue/sync.cjs');
+const { createCatalog } = require('../src/sync/avenue/catalog.cjs');
 const { createPages } = require('../src/app/pages.cjs');
 const { htmlToText, htmlLinks } = require('../src/app/extract.cjs');
 const { validate } = require('../src/app/settings.cjs');
@@ -210,7 +211,7 @@ test('an instructor\'s HTML cannot hide the rest of a page or run on it', async 
   const folder = { Id: 20, Name: 'Lab <b>1</b>', CustomInstructions: rich('<p>Build it.</p><script>alert(1)</script><!-- not closed'), LinkAttachments: [{ LinkName: 'Bad', Href: 'javascript:alert(1)' }], Assessment: {} };
   await pass(dir, { 'le/1.99/100/dropbox/folders/': [folder] });
   const page = fs.readFileSync(entries(dir)['100/assignment/dropbox-20'].savedAs, 'utf8');
-  assert.match(page, /script-src 'none'/);
+  assert.match(page, /default-src 'none'/);
   assert.match(page, /Lab &lt;b&gt;1&lt;\/b&gt;/);
   assert.doesNotMatch(page, /<script|<!--|href="javascript/);
   assert.match(htmlToText(page), /Build it[\s\S]*Tidy/);
@@ -267,4 +268,90 @@ test('settings saved before an update get its new kinds switched on, and keep wh
   const { kinds } = validate({ kinds: { file: true, link: false } });
   assert.deepEqual([kinds.file, kinds.link, kinds.grades, kinds.video], [true, false, true, true]);
   assert.equal(validate({ kinds: { grades: false } }).kinds.grades, false);
+});
+
+test('broken and nested tags cannot put active content back together', async () => {
+  const dir = temp();
+  const bad = [
+    '<p>one</p><meta http-equiv="refresh" content="0;url=https://evil.example/"',
+    '<me<base>ta http-equiv="refresh" content="0;url=https://evil.example/">', '<scr<script>x</script>ipt>alert(1)</script>',
+    '<img src=x onerror=alert(1)><svg onload=alert(1)><a href="java&#115;cript:alert(1)" onclick="alert(1)">two</a>',
+    '<p title="<script>alert(1)</script>">three</p><form action="https://evil.example/"><input type="submit"></form>',
+    '<iframe src="https://video.example/film" title="The film"></iframe><object data="/d2l/le/lti/1"></object>',
+  ].join('');
+  const post = { Id: 9, Title: 'Hi', Body: rich(bad), CreatedDate: '2026-09-01T00:00:00Z' };
+  const folder = { Id: 20, Name: 'Lab 1', CustomInstructions: rich(bad), Assessment: {} };
+  await pass(dir, { 'le/1.99/100/news/': [post], 'le/1.99/100/dropbox/folders/': [folder] });
+  for (const id of ['100/announcement/9', '100/assignment/dropbox-20']) {
+    const page = fs.readFileSync(entries(dir)[id].savedAs, 'utf8').split('<body>').pop();
+    const tags = [...page.matchAll(/<\/?([a-z0-9!-]+)/gi)].map((match) => match[1].toLowerCase());
+    assert.deepEqual(tags.filter((tag) => !['h1', 'h2', 'p', 'b', 'a', 'img', 'body', 'html'].includes(tag)), [], id);
+    assert.doesNotMatch(page, /<[^>]*\s(on\w+|http-equiv)\s*=/i);
+    assert.doesNotMatch(page, /href="(?!https?:|\/)/);
+    assert.match(page, /<a href="https:\/\/video\.example\/film">The film<\/a>/);
+    assert.match(htmlToText(page), /one[\s\S]*two[\s\S]*three/);
+  }
+});
+
+test('ordinary course HTML keeps its tables, links, pictures and entities', async () => {
+  const dir = temp();
+  const html = '<h3>Plan</h3><table><tr><td colspan="2">A &amp; B &lt; C</td></tr></table><p>x<sup>2</sup> <a href=\'/d2l/home?a=1&amp;b=2\' target="_blank">here</a><br/><img alt="Map" src="/content/map.png"></p>';
+  await pass(dir, { 'le/1.99/100/news/': [{ Id: 9, Title: 'Hi', Body: rich(html), CreatedDate: '2026-09-01T00:00:00Z' }] });
+  assert.equal(fs.readFileSync(entries(dir)['100/announcement/9'].savedAs, 'utf8'), '<h3>Plan</h3><table><tr><td colspan="2">A &amp; B &lt; C</td></tr></table><p>x<sup>2</sup> <a href="/d2l/home?a=1&amp;b=2">here</a><br><img alt="Map" src="/content/map.png"></p>');
+});
+
+const NEWS = { 'le/1.99/100/news/': [{ Id: 9, Title: 'Room change', Body: rich('<p>Room 2</p>'), CreatedDate: '2026-09-01T00:00:00Z' }] };
+test('a search during a server error says what is missing and is not remembered', async () => {
+  const dir = temp();
+  const catalog = createCatalog(path.join(dir, 'catalog.json'));
+  const [course] = await a.listCourses(fake().fetchFn);
+  const find = (changes, extra = {}) => a.findTopics({ ...fake(changes), course, words: ['room'], manifestFile: path.join(dir, 'm.json'), catalog, ...extra });
+  assert.deepEqual([(await find(NEWS)).topics.length, (await find(NEWS)).gaps], [1, []]);
+  const broken = await find({ 'le/1.99/100/news/': 500 }, { fresh: true });
+  assert.deepEqual([broken.topics.length, broken.gaps], [0, ['announcements']]);
+  await pass(dir, { 'le/1.99/100/news/': 500 }, { catalog });
+  assert.equal((await find({ 'le/1.99/100/news/': 500 })).topics.length, 1, 'the whole list from before is still the one kept');
+});
+
+test('one folder in trouble leaves the other deadlines, names itself, and is asked about again', async () => {
+  const dir = temp();
+  const catalog = createCatalog(path.join(dir, 'catalog.json'));
+  const [course] = await a.listCourses(fake().fetchFn);
+  const folders = [{ Id: 20, Name: 'Lab 1', DueDate: '2026-10-05T21:00:00Z' }, { Id: 23, Name: 'Lab 2', DueDate: '2026-10-06T21:00:00Z' }];
+  const due = (status) => a.courseDeadlines({ ...fake({ 'le/1.99/100/dropbox/folders/': folders, 'le/1.99/100/dropbox/folders/23/submissions/': status }), course, catalog });
+  const first = await due(500);
+  assert.deepEqual([first.deadlines.map((item) => item.title), first.gaps], [['Lab 1'], ['assignment Lab 2']]);
+  const second = await due([]);
+  assert.deepEqual([second.deadlines.length, second.gaps], [2, []]);
+});
+
+test('a course that cannot be read is named and the others are still answered', async () => {
+  const asked = [];
+  const gaps = await a.askEach([{ code: 'A' }, { code: 'B' }, { code: 'C' }], async ({ code }) => {
+    asked.push(code);
+    if (code === 'A') throw new Error('GET x failed with 503');
+    return code === 'B' ? ['quiz', 'survey'] : undefined;
+  });
+  assert.deepEqual([asked, gaps], [['A', 'B', 'C'], ['A', 'B (quiz, survey)']]);
+  await assert.rejects(a.askEach([{ code: 'A' }], async () => { throw Object.assign(new Error('Signed out'), { expired: true }); }), /Signed out/);
+});
+
+test('an id that a server error hid is named as unknown', async () => {
+  const id = '100/survey/survey-40';
+  assert.deepEqual((await pass(temp(), { 'le/1.99/100/surveys/': 500 }, { only: new Set([id]) })).unknown, [id]);
+});
+
+test('a numbered copy the student made is not taken over', async () => {
+  const dir = temp();
+  await pass(dir);
+  const own = entries(dir)['100/grades/grades'].savedAs;
+  const copy = own.replace('.html', ' (2).html');
+  fs.copyFileSync(own, copy);
+  fs.appendFileSync(own, 'my notes');
+  const original = fs.readFileSync(copy, 'utf8');
+  await pass(dir);
+  assert.match(entries(dir)['100/grades/grades'].savedAs, /Grades \(3\)\.html$/);
+  await pass(dir, { 'le/1.99/100/grades/values/myGradeValues/': [] });
+  assert.equal(fs.readFileSync(copy, 'utf8'), original);
+  assert.match(fs.readFileSync(own, 'utf8'), /my notes$/);
 });

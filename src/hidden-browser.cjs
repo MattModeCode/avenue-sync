@@ -32,10 +32,12 @@ function createHiddenBrowser({ BrowserWindow, session, log = () => {} }) {
     partition.webRequest.onBeforeRequest(all, (details, answer) => {
       const entry = pageWindows.get(details.webContentsId);
       if (!entry) { answer({}); return; }
+      // An <object> or <embed> is a frame by another name, and nothing in one is ever read.
+      if (details.resourceType === 'object') { answer({ cancel: true }); return; }
       const isFrame = details.resourceType === 'mainFrame' || details.resourceType === 'subFrame';
       const isOwnSite = onSite(SITES.avenue, details.url);
       if (isFrame && (details.method !== 'GET' || (isOwnSite && !entry.allows(details.url)))) { answer({ cancel: true }); return; }
-      entry.open.add(details.id);
+      if (!['media', 'ping', 'webSocket'].includes(details.resourceType)) entry.open.add(details.id);
       answer({});
     });
     const done = (details) => pageWindows.get(details.webContentsId)?.open.delete(details.id);

@@ -8,7 +8,7 @@ const MS = 'https://login.microsoftonline.com/tenant/saml2';
 const HOME = 'https://avenue.cllmcmaster.ca/d2l/home';
 
 // One signed-out Avenue, a clock, and a sign-in window that shows `pages` in turn. `landing` is the page that signs in.
-function setup({ hour, pages, backoff }) {
+function setup({ hour, pages, backoff, server = { silent: false } }) {
   let clock = new Date(2026, 11, 16, hour, 30).getTime();
   let alive = false;
   const typed = [];
@@ -16,7 +16,7 @@ function setup({ hour, pages, backoff }) {
   let saved = {};
   const manager = createSessionManager({
     fetchFn: async (_partition, url) => {
-      const response = alive ? new Response('{"Identifier":"1"}', { status: 200, headers: { 'content-type': 'application/json' } }) : new Response('', { status: 403 });
+      const response = alive ? new Response('{"Identifier":"1"}', { status: 200, headers: { 'content-type': 'application/json' } }) : new Response('', { status: server.silent && windows ? 503 : 403 });
       Object.defineProperty(response, 'url', { value: url });
       return response;
     },
@@ -80,4 +80,13 @@ test('an assistant asking again and again gets one sign-in, by night or by day',
     assert.equal(windows(), 1, String(hour));
     assert.ok(typed.filter((value) => value === 'input[name="passwd"]').length <= (hour === 2 ? 0 : 1));
   }
+});
+
+test('an approval followed by no answer from Avenue waits before the phone is asked again', async () => {
+  const server = { silent: true };
+  const { manager, windows } = setup({ hour: 12, server, pages: [{ url: MS, msPassword: true }, { url: MS, mfaNumber: '12', mfa: true }] });
+  assert.equal(await manager.signInForPeer('avenue'), false);
+  server.silent = false;
+  assert.equal(await manager.signInForPeer('avenue'), false);
+  assert.equal(windows(), 1);
 });

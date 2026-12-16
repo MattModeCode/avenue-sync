@@ -22,16 +22,11 @@ const REFUSED_QUERY = [
   [(query) => [...query].some(([key, value]) => /^type$/i.test(key) && /^\s*lti/i.test(value)), 'it launches an outside tool'],
 ];
 
-// Decoded until it stops changing, so %2564elete cannot hide a word from the rules.
+// Decoded until it stops changing, so %2564elete cannot hide a word from the rules. Only plain characters matter to
+// them, and one escape that means nothing must not leave the rest undecoded.
 function decoded(text) {
-  let current = text;
-  for (let i = 0; i < 5; i += 1) {
-    let next;
-    try { next = decodeURIComponent(current); } catch { return current; }
-    if (next === current) return current;
-    current = next;
-  }
-  return current;
+  const next = text.replace(/%([0-7][0-9a-f])/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  return next === text ? text : decoded(next);
 }
 
 // The reason an address may not be read, or '' when it may.
