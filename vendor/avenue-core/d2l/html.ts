@@ -16,11 +16,11 @@ const ATTRIBUTES = new Set(['alt', 'title', 'colspan', 'rowspan', 'start', 'scop
 
 /**
  * Every part is bounded or has one way to match, so a hostile text cannot make this slow. As in a browser, a quote
- * counts only after "=".
+ * counts only after "=". Unlike one, a tag holding a bare "<" is shown as text.
  *
  * Comments, elements whose content is not text, declarations, a whole tag, or a "<" that is none of these.
  */
-const TOKEN = /<!--[\s\S]*?(?:-->|$)|<(script|style|title|textarea|template)\b[\s\S]*?(?:<\/\1\s*>|$)|<[!?][^<>]*>|<(\/?)([a-z][a-z0-9:-]{0,40})(?![a-z0-9:-])((?:=\s*(?:"[^"]*"|'[^']*')|=(?!\s*["'])|[^<>=])*)>|</gi;
+const TOKEN = /<!--[\s\S]*?(?:-->|$)|<(script|style|title|textarea|template)\b[\s\S]*?(?:<\/\1\s*>|$)|<[!?][^<>]*>|<(\/?)([a-z][a-z0-9:-]{0,40})(?![a-z0-9:-])((?:=\s*(?:"[^"<]*"|'[^'<]*')|=(?!\s*["'])|[^<>=])*)>|</gi;
 const ATTRIBUTE = /(?<![a-z-])([a-z][a-z-]{0,40})\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/gi;
 const LINK = /^(?:https?:|mailto:|\/|#)/i;
 const PICTURE = /^(?:https?:|\/|data:image\/)/i;
