@@ -46,13 +46,18 @@ const STATUS_TEXT_LIMIT = 80;
 
 const smokeTest = process.argv.includes('--smoke-test');
 // Started by the `avenue` command for an assistant: stay in the tray, show no window.
-// A login launch is also silent: the app waits in the tray until the person opens it.
-const startedHidden = process.argv.includes('--hidden') || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin);
+// A login launch is silent too. macOS only says which launch this is while it is finishing, so that is read at ready.
+let startedHidden = process.argv.includes('--hidden');
+const HIDDEN_LAUNCH_SETTLE_SECONDS = 10;
 app.setName('Avenue Sync');
 if (smokeTest) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'avenue-sync-smoke-')));
 if (!smokeTest && !app.requestSingleInstanceLock()) app.exit(0);
 app.on('second-instance', (_event, argv) => { if (!argv.includes('--hidden')) showSettings(); });
-// No 'activate' handler: macOS activates the app for a clicked notification or an `open -g`, and that must not raise the window. The tray menu opens it.
+// A click in Finder, Spotlight or the Dock on the running app. Right after a hidden launch it can only be a second
+// assistant starting the app at the same moment, which must not raise the window.
+app.on('activate', () => {
+  if (!smokeTest && app.isReady() && settings && !(startedHidden && process.uptime() < HIDDEN_LAUNCH_SETTLE_SECONDS)) showSettings();
+});
 
 let tray;
 let win;
@@ -626,6 +631,8 @@ function registerIpc() {
 }
 
 app.whenReady().then(async () => {
+  // Before the first await, while macOS still knows how the app was launched.
+  if (process.platform === 'darwin') startedHidden ||= app.getLoginItemSettings().wasOpenedAtLogin;
   store = new SettingsStore(app.getPath('userData'), safeStorage);
   catalog = createCatalog(userFile(CATALOG_FILE));
   texts = extractor.createTextStore(userFile(TEXT_CACHE_DIR));
@@ -675,7 +682,7 @@ app.whenReady().then(async () => {
   }
   sessions.start();
   void scheduler.start();
-  if (!startedHidden && (!settings.macId || !(await store.hasPassword('mcmaster')))) showSettings();
+  if (!startedHidden) showSettings();
 });
 
 // A tray app stays alive with no window.
