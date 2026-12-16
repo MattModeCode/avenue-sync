@@ -355,3 +355,20 @@ test('a numbered copy the student made is not taken over', async () => {
   assert.equal(fs.readFileSync(copy, 'utf8'), original);
   assert.match(fs.readFileSync(own, 'utf8'), /my notes$/);
 });
+
+test('every page the app writes is updated in place, a discussion topic included', async () => {
+  const dir = temp();
+  const forum = (words) => ({
+    'le/1.99/100/discussions/forums/': [{ ForumId: 70, Name: 'Questions', Description: rich('') }],
+    'le/1.99/100/discussions/forums/70/topics/': [{ TopicId: 71, Name: 'Week 1', Description: rich(words) }],
+    'le/1.99/100/discussions/forums/70/topics/71/posts/': [],
+    'le/1.99/100/overview': { Description: rich(words) },
+  });
+  await pass(dir, forum('<p>Old</p>'));
+  const places = () => Object.fromEntries(Object.entries(entries(dir)).map(([id, entry]) => [id, entry.savedAs]));
+  const before = places();
+  await pass(dir, forum('<p>New</p>'));
+  assert.deepEqual(places(), before);
+  for (const id of ['100/discussion/topic-71', '100/overview/overview']) assert.match(textOf(dir, id), /New/);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'files'), { recursive: true }).filter((name) => /\(2\)/.test(name)), []);
+});
