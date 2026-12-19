@@ -199,6 +199,18 @@ function mcp(env, messages) {
   }).then((out) => out.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)));
 }
 
+// Linux CI has no display for Electron.
+test('the app started with the MCP arguments but without ELECTRON_RUN_AS_NODE serves MCP and exits', { skip: process.platform === 'linux', timeout: 30000 }, async () => {
+  const { ELECTRON_RUN_AS_NODE: _, ...env } = process.env;
+  const child = spawn(require('electron'), [path.join(__dirname, '..'), path.join('cli', 'avenue.cjs'), 'mcp'], { env: { ...env, AVENUE_SYNC_NO_LAUNCH: '1' } });
+  let out = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk) => { out += chunk; });
+  const closed = new Promise((resolve) => { child.on('close', resolve); });
+  child.stdin.end('{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
+  assert.equal(await closed, 0);
+  assert.deepEqual(JSON.parse(out), { jsonrpc: '2.0', id: 1, result: {} });
+});
+
 const toolCall = (id, name, args) => ({ id, method: 'tools/call', params: { name: 'avenue_' + name, arguments: args } });
 
 test('MCP: negotiate, list and call every tool through stdio', async () => {

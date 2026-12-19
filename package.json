@@ -4,7 +4,7 @@
   "version": "1.1.1",
   "description": "Keeps a local copy of your McMaster Avenue to Learn course files, and lets Claude, ChatGPT or you find and download them from the command line.",
   "license": "MIT",
-  "main": "src/app/main.cjs",
+  "main": "src/app/start.cjs",
   "bin": {
     "avenue": "src/app/cli.cjs"
   },
