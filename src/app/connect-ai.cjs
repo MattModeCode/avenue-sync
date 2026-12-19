@@ -44,6 +44,9 @@ const run = (file, args) => new Promise((resolve, reject) => {
 
 const serverEntry = (appExecutable, cliFile) => ({ command: appExecutable, args: [cliFile, 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } });
 
+const ENV_COMMAND = '/usr/bin/env';
+const NODE_MODE = 'ELECTRON_RUN_AS_NODE=1';
+
 const COMMANDS = {
   claude: {
     label: 'Claude Code',
@@ -52,7 +55,8 @@ const COMMANDS = {
   },
   codex: {
     label: 'ChatGPT Codex',
-    add: (appExecutable, cliFile) => ['mcp', 'add', SERVER, '--env', 'ELECTRON_RUN_AS_NODE=1', '--', appExecutable, cliFile, 'mcp'],
+    // Codex can drop a server's env, and the app would then open instead, so the variable goes in the command itself.
+    add: (appExecutable, cliFile) => ['mcp', 'add', SERVER, ...(isWindows() ? ['--env', NODE_MODE, '--'] : ['--', ENV_COMMAND, NODE_MODE]), appExecutable, cliFile, 'mcp'],
     remove: ['mcp', 'remove', SERVER],
   },
 };
@@ -123,10 +127,13 @@ async function connections({ appExecutable, cliFile, home = os.homedir(), deskto
   const args = codexSection.match(/^\s*args\s*=\s*(\[[\s\S]*?\])\s*$/m)?.[1];
   let codex = false;
   try {
-    const nodeMode = /^\s*ELECTRON_RUN_AS_NODE\s*=\s*["']1["']\s*$/m.test(env)
+    let words = [JSON.parse(command), ...JSON.parse(args)];
+    const inCommand = words[0] === ENV_COMMAND && words[1] === NODE_MODE;
+    if (inCommand) words = words.slice(2);
+    const nodeMode = inCommand || /^\s*ELECTRON_RUN_AS_NODE\s*=\s*["']1["']\s*$/m.test(env)
       || /^\s*env\s*=\s*\{[^\n]*\bELECTRON_RUN_AS_NODE\s*=\s*["']1["']/m.test(codexSection);
     codex = nodeMode && !/^\s*enabled\s*=\s*false/m.test(codexSection)
-      && matches({ command: JSON.parse(command), args: JSON.parse(args), env: { ELECTRON_RUN_AS_NODE: '1' } });
+      && matches({ command: words[0], args: words.slice(1), env: { ELECTRON_RUN_AS_NODE: '1' } });
   } catch { /* Not the generated command and arguments. */ }
   return {
     claude: claudeCode ? (matches(claudeCode) ? 'connected' : 'stale') : 'off',

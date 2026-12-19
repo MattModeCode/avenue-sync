@@ -48,7 +48,7 @@ function mcpCommands(appExecutable, cliFile) {
   const run = `${quote(appExecutable)} ${quote(cliFile)} mcp`;
   return {
     claudeCode: `claude mcp add --scope user avenue --env ELECTRON_RUN_AS_NODE=1 -- ${run}`,
-    codex: `codex mcp add avenue --env ELECTRON_RUN_AS_NODE=1 -- ${run}`,
+    codex: isWindows() ? `codex mcp add avenue --env ELECTRON_RUN_AS_NODE=1 -- ${run}` : `codex mcp add avenue -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 ${run}`,
     claudeDesktop: JSON.stringify({ mcpServers: { avenue: { command: appExecutable, args: [cliFile, 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } } } }),
   };
 }

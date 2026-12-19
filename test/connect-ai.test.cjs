@@ -58,7 +58,7 @@ test('Codex uses its own command shape', posix, async () => {
   const dir = temp();
   const tool = fakeTool(dir, 'codex');
   assert.equal((await ai.connect('codex', { appExecutable: APP, cliFile: CLI, directories: [dir] })).done, true);
-  assert.equal(tool.lines()[0], `mcp add avenue --env ELECTRON_RUN_AS_NODE=1 -- ${APP} ${CLI} mcp`);
+  assert.equal(tool.lines()[0], `mcp add avenue -- /usr/bin/env ELECTRON_RUN_AS_NODE=1 ${APP} ${CLI} mcp`);
 });
 
 test('a missing program and a refusal both come back with a reason, never a throw', posix, async () => {
@@ -117,6 +117,19 @@ test('connections reads each assistant\'s own config: connected, stale (app move
   fs.mkdirSync(path.join(home, '.codex'));
   fs.writeFileSync(path.join(home, '.codex', 'config.toml'), `[mcp_servers.other]\ncommand = "x"\n\n[mcp_servers.avenue]\ncommand = "${APP}"\nargs = [${JSON.stringify(CLI)}, "mcp"]\n[mcp_servers.avenue.env]\nELECTRON_RUN_AS_NODE = "1"\n`);
   assert.equal((await ai.connections({ appExecutable: APP, cliFile: CLI, home, desktopFile })).codex, 'connected');
+});
+
+test('Codex with Node mode in the command itself counts as connected, and only for this app', async () => {
+  const home = temp();
+  fs.mkdirSync(path.join(home, '.codex'));
+  for (const [args, expected] of [
+    [['ELECTRON_RUN_AS_NODE=1', APP, CLI, 'mcp'], 'connected'],
+    [['ELECTRON_RUN_AS_NODE=1', '/old/Avenue Sync', CLI, 'mcp'], 'stale'],
+    [[APP, CLI, 'mcp'], 'stale'],
+  ]) {
+    fs.writeFileSync(path.join(home, '.codex', 'config.toml'), `[mcp_servers.avenue]\ncommand = "/usr/bin/env"\nargs = ${JSON.stringify(args)}\n`);
+    assert.equal((await ai.connections({ appExecutable: APP, cliFile: CLI, home, desktopFile: null })).codex, expected);
+  }
 });
 
 test('an unknown assistant is refused, including names that exist on every object', async () => {
