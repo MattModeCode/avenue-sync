@@ -229,6 +229,22 @@ test('announcements are catalogued with their dates, and read back as text once 
   assert.match((await extract(pass.saved[0])).text, /The midterm moves to room 1\./);
 });
 
+test('a file that Avenue keeps closed does not make every pass fail, and is asked for again', async () => {
+  const dir = temp();
+  const { fetchFn } = createFakeAvenue();
+  let isOpen = false;
+  const guarded = async (url) => (!isOpen && /download\/11\//.test(url) ? new Response('', { status: 403 }) : fetchFn(url));
+  const manifestFile = path.join(dir, 'm.json');
+  const pass = (options = {}) => a.runAvenueSync({ fetchFn: guarded, sleep, root: path.join(dir, 'o'), manifestFile, ...options });
+  const first = await pass();
+  assert.deepEqual([first.downloaded, first.failed], [1, 0]);
+  assert.ok(JSON.parse(fs.readFileSync(manifestFile)).lastSyncedAt, 'the pass counts as finished');
+  assert.equal((await pass({ only: new Set(['100/file/11']) })).failed, 1, 'asked for by name, it is reported');
+  isOpen = true;
+  const later = await pass();
+  assert.deepEqual([later.downloaded, later.failed, later.skipped], [1, 0, first.skipped - 1]);
+});
+
 test('deadlines are crawled once, cached, and carry their Avenue page', async () => {
   const dir = temp();
   const { fetchFn, requests } = createFakeAvenue({ extras: true });
