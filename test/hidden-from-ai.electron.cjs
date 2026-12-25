@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
-const { app, BrowserWindow, safeStorage, session } = require('electron');
+const { app, BrowserWindow, dialog, safeStorage, session, shell } = require('electron');
 const { PARTITION } = require('../src/sites.cjs');
 const core = require('../src/sync/avenue/core.cjs');
 const { docx, pdf } = require('./helpers/fixtures.cjs');
@@ -23,6 +23,7 @@ Object.assign(safeStorage, {
 });
 
 const root = path.join(data, 'courses');
+process.env.FIPPA_REDACT_DATA = path.join(data, 'records');
 const write = (name, value) => fs.writeFileSync(path.join(data, name), JSON.stringify(value));
 write('settings.json', { macId: 'riversa1', root, autoSync: false });
 // Two submissions from before the update: the number in most of them is the student's own.
@@ -136,7 +137,10 @@ app.whenReady().then(async () => {
   const files = (await ask('/files?limit=100')).value.files;
   assert.ok(files.length >= ids.length);
   for (const file of files) if (file.path) assert.doesNotMatch(fs.readFileSync(file.path, 'latin1'), SECRETS, file.id);
-  assert.ok(files.some((file) => file.path.startsWith(root)), 'a clean file is given by its own path');
+  assert.ok(files.some((file) => /\.pdf$/.test(file.path)), 'a clean file is given as it is');
+  assert.ok(files.every((file) => !file.path || file.path.startsWith(`${data} for assistants`)), 'no path leads to the download folder');
+  assert.doesNotMatch(seen.join('\n'), new RegExp(JSON.stringify(root).slice(1, -1).replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')), 'nor does any other text');
+  for (const name of fs.readdirSync(data, { recursive: true }).map(String).filter((one) => /^read-files/.test(one) && fs.statSync(path.join(data, one)).isFile())) assert.doesNotMatch(fs.readFileSync(path.join(data, name), 'latin1'), SECRETS, name);
 
   assert.equal((await ask('/grep?q=zarnecki')).value.hits.length, 0);
   assert.equal((await ask('/grep?q=400000002')).value.hits.length, 0);
@@ -194,6 +198,24 @@ app.whenReady().then(async () => {
     await new Promise((resolve) => setTimeout(resolve, 500));
     return [before, one.innerText];
   })()`);
+  // Other files on the computer, through the same page.
+  const others = path.join(data, 'others');
+  fs.mkdirSync(others);
+  fs.writeFileSync(path.join(others, 'Quillon Zarnecki.docx'), docx([LINE, 'The widget turns at forty.']));
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [others] });
+  shell.showItemInFolder = () => {};
+  const made = await inWindow(`(async () => {
+    document.querySelector('#redactFolder').click();
+    for (let i = 0; i < 100 && document.querySelector('#othersPart').hidden; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    document.querySelector('#showOthers').click();
+    for (let i = 0; i < 100 && !document.querySelector('#others li'); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    document.querySelector('#others details').open = true;
+    return [document.querySelector('#othersHint').innerText, document.querySelector('#others').innerText];
+  })()`);
+  const [copy] = fs.readdirSync(`${others} (redacted)`);
+  assert.doesNotMatch(copy + fs.readFileSync(path.join(`${others} (redacted)`, copy), 'utf8'), SECRETS);
+  assert.match(made[0], /^1 copy made, \d+ details hidden\.$/);
+  assert.match(made[1], /Quillon Zarnecki/);
   assert.match(shown[0], /files checked/);
   assert.match(shown[1], SECRETS);
   console.log(`Hidden from AI tests passed (${seen.length} answers checked).`);

@@ -75,7 +75,7 @@ function createPages({ fetchAvenue, fetchMedia, reader, store, scratch, clean, n
     const file = path.join(scratch, `${crypto.randomUUID()}${path.extname(name).toLowerCase()}`);
     try {
       await fsp.writeFile(file, Buffer.from(await response.arrayBuffer()), { mode: 0o600, flag: 'wx' });
-      return await extractor.extract(file);
+      return (await extractor.extract(file)).text;
     } finally { await fsp.rm(file, { force: true }); }
   }
 

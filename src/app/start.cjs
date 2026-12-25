@@ -12,6 +12,9 @@ if (script > 0) {
   // Windows cannot replace a process, so there the command runs as a child on the same pipes.
   if (process.platform !== 'win32') process.execve(process.execPath, [process.execPath, ...args], env);
   require('electron').app.exit(spawnSync(process.execPath, args, { env, stdio: 'inherit', windowsHide: true }).status ?? 1);
+} else if (['remote-debugging-port', 'remote-debugging-pipe'].some((name) => require('electron').app.commandLine.hasSwitch(name))) {
+  // With either, any program could drive the window that shows what was hidden.
+  require('electron').app.exit(1);
 } else {
   require('./main.cjs');
 }

@@ -13,15 +13,15 @@ const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'avenue-extract-'));
 const put = (dir, name, content) => { const file = path.join(dir, name); fs.writeFileSync(file, content); return file; };
 
 test('a PDF yields its text', async () => {
-  const file = put(temp(), 'DEMO 1A03 syllabus.pdf', pdf(['DEMO 1A03 course outline', 'Midterm on October 22']));
-  const text = await extract(file);
+  const file = put(temp(), 'DEMO 1A03 syllabus.pdf', pdf(['DEMO 1A03 course outline', 'Midterm on October 22 in the large gym']));
+  const { text } = await extract(file);
   assert.match(text, /course outline/);
   assert.match(text, /Midterm on October 22/);
 });
 
 test('a DOCX yields its paragraphs', async () => {
-  const file = put(temp(), 'notes.docx', docx(['Lab 2 handout', 'Bring a calculator & goggles']));
-  const text = await extract(file);
+  const file = put(temp(), 'notes.docx', docx(['Lab 2 handout for everyone in the course', 'Bring a calculator & goggles']));
+  const { text } = await extract(file);
   assert.match(text, /Lab 2 handout/);
   assert.match(text, /calculator & goggles/);
 });
@@ -31,7 +31,7 @@ test('HTML keeps the words and drops tags, scripts and entities', () => {
   assert.equal(text, 'Test 1 is moved to Friday at 7 & 8\nRoom A');
 });
 
-test('an unreadable type says so and names the file', async () => {
+test('an unreadable type says so', async () => {
   const file = put(temp(), 'picture.png', 'x');
   assert.equal(canRead(file), false);
   await assert.rejects(() => extract(file), /Cannot read \.png files as text/);
@@ -40,9 +40,16 @@ test('an unreadable type says so and names the file', async () => {
 test('the text store extracts once, then answers from its cache', async () => {
   const dir = temp();
   const file = put(dir, 'a.txt', 'first line\nsecond line');
-  const store = createTextStore(path.join(dir, 'cache'));
-  assert.deepEqual(await store.textOf(file), { text: 'first line\nsecond line', cached: false });
+  const cache = path.join(dir, 'cache');
+  const store = createTextStore(cache, async () => Buffer.alloc(32, 7));
+  assert.deepEqual(await store.textOf(file), { text: 'first line\nsecond line', about: '', unread: 0, cached: false });
   assert.equal((await store.textOf(file)).cached, true);
+  assert.equal((await store.textOf(file)).text, 'first line\nsecond line');
+  for (const name of fs.readdirSync(cache)) assert.doesNotMatch(fs.readFileSync(path.join(cache, name), 'latin1'), /line/, 'the cache is encrypted');
+  assert.equal((await createTextStore(cache, async () => Buffer.alloc(32, 8)).textOf(file)).cached, false, 'another key reads nothing');
+  const without = createTextStore(path.join(dir, 'none'), async () => { throw new Error('locked'); });
+  assert.equal((await without.textOf(file)).text, 'first line\nsecond line');
+  assert.equal(fs.existsSync(path.join(dir, 'none')), false, 'without a key nothing is kept');
   fs.writeFileSync(file, 'changed text');
   const again = await store.textOf(file);
   assert.equal(again.text, 'changed text');
@@ -65,10 +72,10 @@ test('findLines needs every word on one line and cuts a snippet', () => {
   assert.equal(text.slice(hits[0].at, hits[0].at + 7), 'midterm');
 });
 
-test('a file that cannot be parsed is reported without crashing the caller, and the PDF path runs in a child process', async () => {
+test('a file that cannot be parsed is reported without its folder, and the next one is read', async () => {
   const dir = temp();
   const file = put(dir, 'broken.pdf', 'this is not a pdf');
-  await assert.rejects(() => extract(file));
-  const good = put(dir, 'ok.pdf', pdf(['Child process line']));
-  assert.match(await extract(good), /Child process line/);
+  await assert.rejects(() => extract(file), (error) => /damaged/.test(error.message) && !error.message.includes(dir));
+  const good = put(dir, 'ok.pdf', pdf(['A line of text that is long enough to be taken for a document']));
+  assert.match((await extract(good)).text, /A line of text/);
 });

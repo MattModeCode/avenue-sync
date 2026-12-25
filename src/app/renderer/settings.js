@@ -269,7 +269,7 @@ async function hiddenFromAi() {
     checked ? plural(checked.files,'file')+' checked'+(checked.skipped ? ', and '+plural(checked.skipped,'file')+' without readable text.' : '.') :
       'Your files are checked after you sign in.';
   $('unlisted').hidden = !unavailable.length;
-  $('unlisted').textContent = 'No class list for '+unavailable.join(', ')+'. Names there are hidden only when they are on another class list or beside a label such as Name.';
+  $('unlisted').textContent = 'No class list for '+unavailable.join(', ')+'. Names there are found by the words themselves, so look out for ones that were missed.';
   const key = JSON.stringify([documents,unchecked,notPersonal,allowedFiles]);
   if (previousHidden === key) return;
   previousHidden = key;
@@ -364,6 +364,20 @@ $('installCli').onclick = () => run(async () => {
   toast(result.hint);
   await refresh();
 },$('installCli'));
+for (const [id, folders] of [['redactFiles',false],['redactFolder',true]]) $(id).onclick = ({ currentTarget }) => run(async () => {
+  const done = await api.redactFiles(folders);
+  if (!done) return;
+  $('othersHint').textContent = plural(done.copied,'copy','copies')+' made, '+plural(done.hidden,'detail')+' hidden'+(done.refused ? ', and '+plural(done.refused,'file')+' left out because they could not be checked.' : '.');
+  $('others').replaceChildren();
+  $('othersPart').hidden = !done.hidden;
+  $('showOthers').hidden = false;
+},currentTarget);
+$('showOthers').onclick = ({ currentTarget }) => run(async () => {
+  const documents = await api.redactedValues();
+  $('others').replaceChildren(...documents.map(({ copy, labels:found }) => el('li',{},el('details',{ className:'document' },el('summary',{},el('b',{},copy),el('small',{},plural(found.length,'detail')+' hidden')),
+    el('ul',{},...found.map(({ label, value }) => el('li',{ className:'hiddenItem' },el('code',{},label),el('span',{ className:'value' },value))))))));
+  $('showOthers').hidden = true;
+},currentTarget);
 $('copyConfig').onclick = () => copy($('config').textContent);
 $('showWindow').onclick = () => run(() => api.showSignInWindow());
 $('login').onsubmit = (event) => {

@@ -70,8 +70,11 @@
     <p class="warn" id="unlisted" hidden></p>
     <h2>What was hidden</h2>
     <ul class="panel" id="documents"></ul>
-    <div id="uncheckedPart" hidden><h2>Could not be checked</h2><p>These have no readable text, so assistants are not told where they are unless you share them.</p><ul class="panel" id="unchecked"></ul></div>
+    <div id="uncheckedPart" hidden><h2>Could not be checked</h2><p>These are pictures, scans, videos and other files without text to check, so assistants get nothing from them unless you share them.</p><ul class="panel" id="unchecked"></ul></div>
     <div id="notPersonalPart" hidden><h2>Not personal</h2><p>You chose to let assistants see these.</p><ul class="panel" id="notPersonal"></ul></div>
+    <h2>Other files</h2>
+    <div class="panel row"><span class="tile" data-icon="shield"></span><div class="grow"><b>Hide details in other files</b><small id="othersHint">Makes text copies of any files on this computer that are safe to give an assistant, also with your class lists. The originals are never changed.</small></div><button id="redactFiles">Choose files</button><button id="redactFolder">Choose a folder</button></div>
+    <div id="othersPart" hidden><button id="showOthers">Show what was hidden</button><ul class="panel" id="others"></ul></div>
     <p>This covers what goes through Avenue Sync. An assistant with access to files on this computer can still open your download folder directly, so do not give it that folder. Text inside pictures and scans is not checked.</p>
   </section>
   <section id="activity" hidden>
