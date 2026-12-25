@@ -1,7 +1,8 @@
 'use strict';
 
 // Small encrypted-and-plain files in the app data folder: the McMaster password (OS-encrypted through
-// Electron safeStorage) and the sign-in bookkeeping that must outlive a restart.
+// Electron safeStorage), the class lists and the record behind Hidden from AI (encrypted the same way), and the sign-in
+// bookkeeping that must outlive a restart.
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -43,24 +44,40 @@ class SettingsStore {
     return this.safeStorage.isAsyncEncryptionAvailable ? this.safeStorage.isAsyncEncryptionAvailable() : this.safeStorage.isEncryptionAvailable();
   }
 
-  async savePassword(account, password) {
-    if (typeof password !== 'string' || !password || password.length > MAX_PASSWORD) throw new Error('Enter a password.');
-    if (!(await this.encryptionAvailable())) throw new Error('The system keychain is unavailable, so the password cannot be saved.');
-    const encrypted = this.safeStorage.encryptStringAsync ? await this.safeStorage.encryptStringAsync(password) : this.safeStorage.encryptString(password);
-    await this.write(credentialFile(account), encrypted);
+  async seal(name, text) {
+    await this.write(name, this.safeStorage.encryptStringAsync ? await this.safeStorage.encryptStringAsync(text) : this.safeStorage.encryptString(text));
   }
 
-  async loadPassword(account) {
+  // The text of an encrypted file, or '' when there is none.
+  async unseal(name, locked) {
     let buffer;
-    try { buffer = await fs.readFile(path.join(this.directory, credentialFile(account))); } catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
-    if (!(await this.encryptionAvailable())) throw new Error('Unlock the system keychain or enter your password again.');
+    try { buffer = await fs.readFile(path.join(this.directory, name)); } catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
+    if (!(await this.encryptionAvailable())) throw new Error(locked);
     if (this.safeStorage.decryptStringAsync) {
       const { result, shouldReEncrypt } = await this.safeStorage.decryptStringAsync(buffer);
-      if (shouldReEncrypt) await this.savePassword(account, result);
+      if (shouldReEncrypt) await this.seal(name, result);
       return result;
     }
     return this.safeStorage.decryptString(buffer);
   }
+
+  async savePassword(account, password) {
+    if (typeof password !== 'string' || !password || password.length > MAX_PASSWORD) throw new Error('Enter a password.');
+    if (!(await this.encryptionAvailable())) throw new Error('The system keychain is unavailable, so the password cannot be saved.');
+    await this.seal(credentialFile(account), password);
+  }
+
+  loadPassword(account) { return this.unseal(credentialFile(account), 'Unlock the system keychain or enter your password again.'); }
+
+  // Class lists and the record of what was hidden from assistants. They hold personal details, so never in the clear.
+  async saveSecret(name, value) {
+    if (!(await this.encryptionAvailable())) throw new Error('The system keychain is unavailable.');
+    await this.seal(name, JSON.stringify(value));
+  }
+
+  async loadSecret(name) { return JSON.parse(await this.unseal(name, 'The system keychain is locked.') || 'null'); }
+
+  async forgetSecret(name) { await fs.rm(path.join(this.directory, name), { force: true }); }
 
   async hasPassword(account) {
     try { await fs.access(path.join(this.directory, credentialFile(account))); return true; } catch { return false; }

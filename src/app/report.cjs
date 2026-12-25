@@ -26,9 +26,9 @@ function buildCourses(settings, courses, manifest) {
 function buildFiles(courses, manifest, course, limit) {
   const wanted = course.toLowerCase();
   const codeOf = (id) => courses.find((c) => c.orgUnitId === id)?.code || manifest?.courses?.[id]?.code || id;
-  return entriesOf(manifest)
-    .filter((entry) => entry.status === 'ok' && entry.savedAs)
-    .map((entry) => ({ course: codeOf(entry.courseId), kind: entry.kind, title: entry.title, path: entry.savedAs, bytes: entry.bytes || 0, fetchedAt: entry.fetchedAt }))
+  return Object.entries(manifest?.entries || {})
+    .filter(([, entry]) => entry.status === 'ok' && entry.savedAs)
+    .map(([id, entry]) => ({ id, course: codeOf(entry.courseId), kind: entry.kind, title: entry.title, path: entry.savedAs, bytes: entry.bytes || 0, fetchedAt: entry.fetchedAt }))
     .filter((file) => !wanted || file.course.toLowerCase().includes(wanted))
     .sort((a, b) => String(b.fetchedAt).localeCompare(String(a.fetchedAt)))
     .slice(0, limit);

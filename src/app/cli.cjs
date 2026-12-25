@@ -210,7 +210,7 @@ const OPERATIONS = {
     run: ({ course = '', since = '', limit = 20, fresh = false }) => call('GET', `/news?${new URLSearchParams({ course, since, limit: String(limit), ...(fresh ? { fresh: '1' } : {}) })}`, undefined, LONG_MS),
   },
   get: {
-    about: 'Download exactly the items with these ids (from find). Returns the file path of every item, including ones already downloaded, and lists any ids not found.',
+    about: 'Download exactly the items with these ids (from find). Returns the file path of every item, including ones already downloaded, and lists any ids not found. For a file with personal details in it, the path is that of a redacted text copy.',
     params: { ids: { type: 'array', items: itemId, minItems: 1, maxItems: 500, required: true, about: 'Item ids as returned by find, like 12345/file/678.' } },
     run: ({ ids }) => call('POST', '/get', { ids }, LONG_MS),
   },
@@ -224,9 +224,9 @@ const OPERATIONS = {
     },
   },
   files: {
-    about: 'Files already downloaded, newest first.',
+    about: 'Files already downloaded, newest first. A file with personal details in it is listed by its redacted text copy.',
     params: { course: { type: 'string', about: 'Course code or part of it.' }, limit: limitParam },
-    run: async ({ course = '', limit = 20 }) => (await call('GET', `/files?${new URLSearchParams({ course, limit: String(limit) })}`)).files,
+    run: async ({ course = '', limit = 20 }) => (await call('GET', `/files?${new URLSearchParams({ course, limit: String(limit) })}`, undefined, LONG_MS)).files,
   },
   auto: { about: 'Turn automatic background sync of every enabled course on or off.', params: { on: { type: 'boolean', required: true, about: 'true to download everything automatically.' } }, run: ({ on }) => call('POST', '/auto', { on }) },
   log: { about: 'Recent activity from the app.', params: {}, run: async () => (await call('GET', '/log')).events },
@@ -282,6 +282,7 @@ const gapLine = (d) => (d.gaps?.length ? `\nIncomplete: Avenue had an error for 
 const gradeLine = (g) => `${g.isTotal ? `${g.name} (category)` : `${g.category ? `${g.category} / ` : ''}${g.name}`}: ${[g.grade || 'no grade yet', g.points && `${g.points} points`, g.weight && `${g.weight} weight`].filter(Boolean).join(', ')}${g.comment ? ` | ${g.comment.replace(/\s*\n\s*/g, ' ')}` : ''}`;
 
 // Compact on purpose: these lines are what an assistant reads, so there is no padding and no repeated field names.
+const hiddenLine = (d) => (d.hidden ? `\n${d.hidden} personal details are hidden here.` : '');
 const TEXT = {
   status: (d) => [`Download folder: ${d.root}`, `Automatic sync: ${d.autoSync ? 'on' : 'off'}`,
     `Avenue: ${d.avenue.running ? 'syncing' : d.avenue.error ? `error: ${d.avenue.error}` : `last ok ${when(d.avenue.lastOkAt)}`} (sign-in ${d.avenue.session})`].join('\n'),
@@ -292,16 +293,16 @@ const TEXT = {
     const rows = d.topics.map((t) => `${t.id} ${t.downloaded ? 'have' : 'new'} ${t.kind} ${d.scope === 'all' ? `[${t.course}] ` : ''}${t.module ? `${t.module} / ${t.title}` : t.title}`);
     return `${d.matched} of ${d.total} items in ${d.course}:\n${rows.join('\n')}${d.more ? `\n+${d.more} more (raise --limit)` : ''}${gapLine(d)}`;
   },
-  read: (d) => `${d.title} (${d.id})\n${d.path}\n${d.offset}-${d.offset + d.text.length} of ${d.chars} chars${d.next === null ? ' (end)' : `, continue with --offset ${d.next}`}\n\n${d.text}${linkList(d.links)}`,
-  page: (d) => `${d.title}\n${d.url}\n${d.offset}-${d.offset + d.text.length} of ${d.chars} chars${d.next === null ? ' (end)' : `, continue with --offset ${d.next}`}${d.complete ? '' : ' (the page was still loading something, so parts may be missing)'}\n\n${d.text}${linkList(d.links)}`,
-  save: (d) => `${d.alreadyHad ? 'Already on disk' : 'Saved'}: ${d.path}${d.complete === false ? '\nThe page was still loading, so this copy may be missing parts.' : ''}`,
+  read: (d) => `${d.title} (${d.id})\n${d.path}${d.note ? `\n${d.note}` : ''}${hiddenLine(d)}\n${d.offset}-${d.offset + d.text.length} of ${d.chars} chars${d.next === null ? ' (end)' : `, continue with --offset ${d.next}`}\n\n${d.text}${linkList(d.links)}`,
+  page: (d) => `${d.title}\n${d.url}${hiddenLine(d)}\n${d.offset}-${d.offset + d.text.length} of ${d.chars} chars${d.next === null ? ' (end)' : `, continue with --offset ${d.next}`}${d.complete ? '' : ' (the page was still loading something, so parts may be missing)'}\n\n${d.text}${linkList(d.links)}`,
+  save: (d) => `${d.alreadyHad ? 'Already on disk' : 'Saved'}${d.path ? `: ${d.path}` : '.'}${d.note ? `\n${d.note}` : ''}${d.complete === false ? '\nThe page was still loading, so this copy may be missing parts.' : ''}`,
   grep: (d) => `${d.hits.length ? d.hits.map((h) => `${h.id} [${h.course}] ${h.title}: ${h.snippet}`).join('\n') : 'No matches.'}\nSearched ${d.searched} files${d.skipped ? `, ${d.skipped} not searched (changed, unreadable or out of time)` : ''}.${d.unverified ? ' ' + d.unverified + ' older items need verification. Use read on an item or ask before syncing.' : ''}`,
   due: (d) => (d.items.length ? d.items.map((i) => `${when2(i.dueAt)}  ${i.course}  ${i.title}`).join('\n') : `Nothing due in the next ${d.days} days.`) + gapLine(d),
   news: (d) => (d.items.length ? `${d.items.map((i) => `${day(i.date)} ${i.id} [${i.course}] ${i.title}`).join('\n')}${d.more ? `\n+${d.more} more` : ''}` : 'No announcements.') + gapLine(d),
   grades: (d) => d.courses.map((c) => `${c.course}${c.final ? `, final grade ${c.final}` : ''}\n${c.items.length ? c.items.map(gradeLine).join('\n') : c.closed ? 'This course does not show grades.' : 'No grade items.'}`).join('\n\n') + gapLine(d),
   calendar: (d) => (d.items.length ? d.items.map((e) => `${e.isAllDay ? day(e.startsAt) : when2(e.startsAt)}  ${e.course}  ${e.title}${e.location ? ` (${e.location})` : ''}${e.description ? `: ${e.description.replace(/\s*\n\s*/g, ' ')}` : ''}`).join('\n') : 'Nothing on the calendar.') + (d.closed?.length ? `\nCalendar not open to your account: ${d.closed.join(', ')}.` : '') + gapLine(d),
-  get: (d) => `Downloaded ${d.downloaded}, already on disk ${(d.adopted || 0) + (d.alreadyHad || 0)}${d.failed ? `, failed ${d.failed}` : ''}${d.missing?.length ? `, not found ${d.missing.length} (${d.missing.join(', ')})` : ''}${d.unknown?.length ? `, not checked because Avenue had an error ${d.unknown.length} (${d.unknown.join(', ')})` : ''}.${d.saved.length ? `\n${d.saved.join('\n')}` : ''}`,
-  files: (rows) => (rows.length ? pad(rows.map((f) => [f.course, f.kind, f.title, f.path])) : 'No files yet.'),
+  get: (d) => `Downloaded ${d.downloaded}, already on disk ${(d.adopted || 0) + (d.alreadyHad || 0)}${d.failed ? `, failed ${d.failed}` : ''}${d.missing?.length ? `, not found ${d.missing.length} (${d.missing.join(', ')})` : ''}${d.unknown?.length ? `, not checked because Avenue had an error ${d.unknown.length} (${d.unknown.join(', ')})` : ''}.${d.saved.length ? `\n${d.saved.join('\n')}` : ''}${d.notes?.length ? `\n${d.notes.map((n) => `${n.id}: ${n.note}`).join('\n')}` : ''}`,
+  files: (rows) => (rows.length ? pad(rows.map((f) => [f.course, f.kind, f.title, f.path || '(location not shared)'])) : 'No files yet.'),
   log: (events) => events.slice(-30).map((e) => `${new Date(e.time).toLocaleTimeString()}  ${e.message}`).join('\n'),
 };
 
@@ -363,6 +364,8 @@ async function cli(argv) {
 
 // ---- MCP server (JSON-RPC 2.0, one message per line) ----
 
+const INSTRUCTIONS = 'Avenue Sync hides personal details before you see them. A label such as [Student 12], [Student number 3] or [Email 2] stands for a real value, and the same label always means the same value. The student\'s own details read like [Alex] and [Alex\'s student number]. Use the labels as they are. Do not guess who or what they stand for, do not look for the original files, and do not ask for the values: the student can see them in the Avenue Sync window under Hidden from AI. Class lists are not shared.';
+
 const PROTOCOLS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
 
 function toolList() {
@@ -422,7 +425,7 @@ async function handleRpc(message) {
   if (method === 'initialize') {
     if (typeof params.protocolVersion !== 'string') throw rpcError(-32602, 'Expected protocolVersion');
     const protocolVersion = PROTOCOLS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOLS.at(-1);
-    return { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'avenue-sync', version: '1.1.1' } };
+    return { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'avenue-sync', version: '1.2.0' }, instructions: INSTRUCTIONS };
   }
   if (method === 'ping') return {};
   if (method === 'tools/list') return { tools: toolList() };

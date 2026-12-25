@@ -41,3 +41,11 @@ test('spelling an address differently does not get it past the rules', () => {
   assert.equal(refusal('/d2l/api/lp/1.63/enrollments/myenrollments/'), '');
   assert.equal(refusal('/content/enforced/1/100%25 done é.pdf'), '');
 });
+
+test('pages that list other students are refused', () => {
+  for (const address of ['/d2l/lms/classlist/classlist.d2l?ou=100', '/d2l/api/le/1.99/100/classlist/', '/d2l/api/le/1.99/100/classlist/paged/', '/d2l/api/lp/1.63/users/5',
+    '/d2l/api/lp/1.63/users/?userName=x', '/d2l/api/lp/1.63/enrollments/orgUnits/100/users/', '/d2l/lms/email/integration/AdaptLegacyPopupData.d2l?ou=100', '/d2l/le/userprofile/5', '/d2l/api/lp/1.63/profile/user/5']) {
+    assert.match(refusal(address), /lists other students/, address);
+  }
+  assert.equal(refusal('/d2l/api/lp/1.63/users/whoami'), '');
+});

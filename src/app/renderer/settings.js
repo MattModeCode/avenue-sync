@@ -6,6 +6,7 @@ const paths = {
   crest:'M3 18 11 4a1.2 1.2 0 0 1 2 0l8 14M7 20l4-7a1.2 1.2 0 0 1 2 0l4 7M8 20h8',
   grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   plug:'M9 3v5m6-5v5M5 8h14M7 8v4a5 5 0 0 0 10 0V8m-5 9v4',
+  shield:'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4',
   history:'M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v6l3 2',
   sliders:'M3 6h3m4 0h11M3 12h11m4 0h3M3 18h3m4 0h11M6 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M14 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
   sun:'M7.5 12a4.5 4.5 0 1 0 9 0 4.5 4.5 0 1 0-9 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4',
@@ -53,7 +54,7 @@ const clients = [
   ['codex','Codex','codex','code'], ['claude','Claude Code','claudeCode','terminal'],
   ['claudeDesktop','Claude Desktop','claudeDesktop','monitor'],
 ];
-const labels = { overview:'Overview', connections:'AI connections', activity:'Activity', settings:'Sync settings', account:'Account' };
+const labels = { overview:'Overview', connections:'AI connections', privacy:'Hidden from AI', activity:'Activity', settings:'Sync settings', account:'Account' };
 const states = { 'signed-in':'Signed in', 'signed-out':'Signed out', disabled:'Signed out', blocked:'Needs attention',
   'waiting-mfa':'Approve sign-in', 'signing-in':'Signing in…', unknown:'Checking…' };
 const prefersDark = matchMedia('(prefers-color-scheme: dark)');
@@ -74,6 +75,8 @@ let pending = 0;
 let connecting = false;
 let previousCourses;
 let previousClients;
+let previousHidden;
+const openDocuments = new Set();
 
 function toast(text) {
   clearTimeout(timer);
@@ -101,11 +104,11 @@ function navigate(name) {
   $('openRoot').hidden = name === 'account';
   document.querySelector('main').scrollTop = 0;
   if (model) renderStatus();
+  if (name === 'privacy') run(hiddenFromAi);
   if (model) $('title').focus();
 }
 document.querySelectorAll('[data-page]').forEach((btn) => {
-  btn.title = labels[btn.dataset.page];
-  btn.setAttribute('aria-label', btn.title);
+  if (btn.closest('aside')) { btn.title = labels[btn.dataset.page]; btn.setAttribute('aria-label', btn.title); }
   btn.onclick = () => navigate(btn.dataset.page);
 });
 
@@ -229,6 +232,60 @@ function assistants() {
   }));
 }
 
+const plural = (n, one, many = one+'s') => n.toLocaleString('en-CA')+' '+(n === 1 ? one : many);
+const button = (text, work, name) => {
+  const btn = el('button',{},text);
+  if (name) btn.setAttribute('aria-label',name);
+  btn.onclick = () => run(work,btn);
+  return btn;
+};
+const change = async (work) => { await work(); await hiddenFromAi(); };
+// Hidden values are asked for only when the person opens a document and presses Show.
+function documentRow({ id, title, course, isFile, items }, isShared) {
+  const row = el('details',{ className:'document', open:openDocuments.has(id) },el('summary',{},el('b',{},title),
+    el('small',{},[course,isShared ? 'Shared as is' : plural(items.reduce((n,item) => n+item.count,0),'detail')+' hidden'].filter(Boolean).join(' · '))));
+  const fill = () => {
+    if (!row.open || row.querySelector('ul')) return;
+    const values = items.map(() => el('span',{ className:'value' },'••••••'));
+    const show = button('Show what was hidden',async () => {
+      const real = await api.reveal(items.map((item) => item.label));
+      real.forEach((value,i) => { values[i].textContent = value || 'No longer kept'; });
+      show.remove();
+    });
+    const tools = el('div',{ className:'tools' },show);
+    if (isFile) tools.append(button('Open original',() => api.openOriginal(id)),
+      button(isShared ? 'Hide details again' : 'Share as is',() => change(() => api.setAllowed(id,!isShared))));
+    row.append(tools,el('ul',{},...items.map(({ label, count },i) => el('li',{ className:'hiddenItem' },el('code',{},label),values[i],
+      el('small',{},plural(count,'time')),button('Not personal',() => change(() => api.setPersonal(label,false)),'Let assistants see '+label)))));
+  };
+  row.ontoggle = () => { openDocuments[row.open ? 'add' : 'delete'](id); fill(); };
+  fill();
+  return el('li',{},row);
+}
+async function hiddenFromAi() {
+  const state = await api.hidden();
+  const { checked, checking, documents, unchecked, notPersonal, allowedFiles, unavailable } = state;
+  $('checked').textContent = checking ? 'Checking your files: '+checking.done.toLocaleString('en-CA')+' of '+checking.total.toLocaleString('en-CA') :
+    checked ? plural(checked.files,'file')+' checked'+(checked.skipped ? ', and '+plural(checked.skipped,'file')+' without readable text.' : '.') :
+      'Your files are checked after you sign in.';
+  $('unlisted').hidden = !unavailable.length;
+  $('unlisted').textContent = 'No class list for '+unavailable.join(', ')+'. Names there are hidden only when they are on another class list or beside a label such as Name.';
+  const key = JSON.stringify([documents,unchecked,notPersonal,allowedFiles]);
+  if (previousHidden === key) return;
+  previousHidden = key;
+  const isShared = (id) => allowedFiles.includes(id);
+  $('documents').replaceChildren(...documents.map((one) => documentRow(one,isShared(one.id))));
+  if (!documents.length) $('documents').append(el('li',{ className:'empty' },'Nothing has been hidden yet.'));
+  $('uncheckedPart').hidden = !unchecked.length;
+  $('unchecked').replaceChildren(...unchecked.map(({ id, title, course }) => el('li',{ className:'row' },
+    el('div',{ className:'grow' },el('b',{},title),el('small',{},course+(isShared(id) ? ' · Shared' : ''))),
+    button('Open original',() => api.openOriginal(id),'Open '+title),
+    button(isShared(id) ? 'Stop sharing' : 'Share',() => change(() => api.setAllowed(id,!isShared(id))),(isShared(id) ? 'Stop sharing ' : 'Share ')+title))));
+  $('notPersonalPart').hidden = !notPersonal.length;
+  $('notPersonal').replaceChildren(...notPersonal.map(({ key:value, value:text }) => el('li',{ className:'row' },
+    el('span',{ className:'grow' },text),button('Hide again',() => change(() => api.setPersonal(value,true)),'Hide '+text+' again'))));
+}
+
 function render() {
   const { settings } = model;
   $('autoSync').checked = settings.autoSync;
@@ -254,6 +311,7 @@ async function refresh() {
   if (at !== revision || pending) return;
   const first = !model;
   model = next;
+  if (page === 'privacy') await hiddenFromAi();
   if (first) navigate(model.settings.macId && model.hasPassword ? 'overview' : 'account');
   render();
 }
@@ -336,6 +394,7 @@ $('confirm').onclose = () => {
     $('login').reset();
     $('macId').value = '';
     $('search').value = '';
+    openDocuments.clear();
     await refresh();
     navigate('account');
   },$('signOut'));

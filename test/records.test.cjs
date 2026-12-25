@@ -384,3 +384,12 @@ test('a hostile post cannot hold up the app, and stray quotes or blocks lose no 
   assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
   assert.match(textOf(dir, '100/announcement/99'), /Exam moved to Friday\s+One\s+Two/);
 });
+
+test('a class list is read as rows, a closed one is said to be closed, and an error is an error', async () => {
+  const list = (answer) => a.classList({ ...fake({ 'le/1.99/100/classlist/': answer }), courseId: '100' });
+  assert.deepEqual(await list([{ Identifier: 5, FirstName: 'Orla', LastName: 'Finnegan', DisplayName: 'Orla Finnegan', Username: 'finnego', ClasslistRoleDisplayName: 'Student', Email: null }]),
+    { people: [['5', 'Orla', 'Finnegan', 'Orla Finnegan', 'finnego', 'Student']] });
+  assert.deepEqual(await list(403), { closed: true });
+  await assert.rejects(list(500), /500/);
+  await assert.rejects(list({ Objects: [] }), /unknown form/);
+});

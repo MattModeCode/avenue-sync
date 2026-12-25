@@ -5,7 +5,7 @@
 const crypto = require('node:crypto');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
-const { checkAddress, refusal } = require('../sync/avenue/reach.cjs');
+const { checkAddress, courseOf, refusal } = require('../sync/avenue/reach.cjs');
 const extractor = require('./extract.cjs');
 
 const KEEP_MS = 5 * 60 * 1000;
@@ -53,7 +53,8 @@ const mediaOn = (seen) => seen.links.find((link) => isMediaAddress(link.url))?.u
 // fetchAvenue(url, init) is the signed-in session (it throws when the session ended); reader opens pages;
 // store({ course, name, body }) puts a response or a text in the download folder; scratch is a folder for short-lived copies.
 // fetchMedia(url, init) asks the media host, without Avenue's cookies.
-function createPages({ fetchAvenue, fetchMedia, reader, store, scratch, now = Date.now }) {
+// clean({ url, title, text }) hides personal details before a page is kept or cut into pieces.
+function createPages({ fetchAvenue, fetchMedia, reader, store, scratch, clean, now = Date.now }) {
   let kept = new Map();
 
   async function open(address) {
@@ -101,7 +102,7 @@ function createPages({ fetchAvenue, fetchMedia, reader, store, scratch, now = Da
   async function page({ url, offset = 0, maxChars = 8000, fresh = false }) {
     const address = checkAddress(url);
     kept = new Map([...kept].filter(([, entry]) => now() - entry.at < KEEP_MS).slice(-KEEP_PAGES));
-    const value = (!fresh && kept.get(address)?.value) || await load(address);
+    const value = (!fresh && kept.get(address)?.value) || await load(address).then((loaded) => ({ ...loaded, ...clean(loaded) }));
     // A page caught while loading is answered once, so asking again looks again. Later pieces still need its text.
     if (value.complete || value.kind !== 'page' || extractor.slice(value.text, offset, maxChars).next !== null) kept.set(address, { at: now(), value });
     const { text, links, ...rest } = value;
@@ -113,7 +114,7 @@ function createPages({ fetchAvenue, fetchMedia, reader, store, scratch, now = Da
     const opened = await open(address);
     if (opened.leadsTo) throw new Error(`That link leads outside what can be saved: ${opened.leadsTo}`);
     const { response, type } = opened;
-    const course = /[?&]ou=(\d+)|\/content\/enforced\/(\d+)|\/(\d{4,})\//.exec(address)?.slice(1).find(Boolean) || '';
+    const course = courseOf(address);
     if (isPage(type) && !new URL(opened.url).pathname.startsWith('/content/')) {
       await response.body?.cancel().catch(() => {});
       const seen = await reader.read(opened.url, (next) => !refusal(next));
