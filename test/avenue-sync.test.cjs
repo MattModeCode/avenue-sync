@@ -226,7 +226,7 @@ test('announcements are catalogued with their dates, and read back as text once 
   const root = path.join(dir, 'o');
   const pass = await a.runAvenueSync({ fetchFn, sleep, root, manifestFile: path.join(dir, 'm.json'), only: new Set(['100/announcement/55']) });
   const { extract } = require('../src/app/extract.cjs');
-  assert.match(await extract(pass.saved[0]), /The midterm moves to room 1\./);
+  assert.match((await extract(pass.saved[0])).text, /The midterm moves to room 1\./);
 });
 
 test('deadlines are crawled once, cached, and carry their Avenue page', async () => {

@@ -4,9 +4,11 @@
 // a lasting label, decides which file an assistant may open, and records what was hidden for the student's own eyes.
 // The lists and the record are encrypted by the system keychain and leave only through the app window, never the API.
 const crypto = require('node:crypto');
+const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
-const { redact, buildPeople, keyOf, OWN_NUMBER } = require('./redact.cjs');
+const { redact, buildPeople, keyOf, isPlain, isCode, loadNames, redactFiles, defaultOutput, OWN_NUMBER } = require('fippa-redact');
 const extractor = require('./extract.cjs');
 const { courseOf } = require('../sync/avenue/reach.cjs');
 
@@ -17,15 +19,17 @@ const RETRY_MS = 60 * 1000;
 const SAVE_DELAY_MS = 1000;
 const LISTS_AT_ONCE = 3;
 const FILES_AT_ONCE = 3;
-const MIN_TEXT = 40; // a PDF with less is almost surely a scan
 const MAX_PAGES = 200;
 const STUDENT_WORK = new Set(['assignment-submission', 'assignment-feedback', 'discussion']);
 const isStudentPage = (url) => /dropbox|submission|feedback|discuss|group/i.test(url);
 const ANSWERS = 'answers';
-const OFFICE = /\.(?:pdf|docx|pptx|xlsx|odt|odp|ods|rtf)$/i;
 
 const emptyRecord = () => ({ version: 1, labels: {}, documents: {}, unchecked: {}, notPersonal: [], allowedFiles: [], ownNumber: '' });
-const copyName = (id) => `${id.replace(/[^\w-]+/g, '-')}.txt`;
+const folderName = (id) => id.replace(/[^\w-]+/g, '-');
+// A page as it was saved holds more than it shows, such as addresses and comments.
+const isMarkup = (file) => /\.(?:html?|xhtml|rtf)$/i.test(file);
+const LEFT_OUT = '[encoded data left out]'; // what the tool puts in place of a picture inside a text file
+const UNCHECKED = 'It could not be checked for personal details, so it is not shared. The student can look at it and share it in Avenue Sync, under Hidden from AI.';
 
 async function inParallel(items, width, work) {
   const queue = [...items];
@@ -35,7 +39,9 @@ async function inParallel(items, width, work) {
 // vault: { load(name), save(name, value), drop(name) } keeps JSON encrypted. fetchClassList(courseId) answers
 // { people } or { closed: true }. courses() lists the active courses on disk, and loadCourses() asks for them when there
 // are none. textOf(file) is the shared text store.
+// copies is the one folder that assistants are given paths in, so nothing else may be kept beside it.
 function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, root, copies, textOf, log = () => {}, now = Date.now }) {
+  const lexicon = loadNames();
   let lists = { courses: {} };
   let record = emptyRecord();
   let people = null;
@@ -47,7 +53,7 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
   let generation = 0; // raised when the account is forgotten, so work under way keeps nothing
   const failedAt = new Map();
   const asIs = new WeakSet();
-  const released = new Set(); // paths that file() has chosen for assistants
+  const released = new Set(); // paths in the folder for assistants
   const isActive = (course) => courses().some((one) => one.orgUnitId === course);
 
   const loaded = (async () => {
@@ -56,9 +62,8 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
     record = { ...emptyRecord(), ...(await vault.load(RECORD_FILE).catch(() => null)) };
   })();
 
-  const index = () => {
-    people = buildPeople(Object.entries(lists.courses).flatMap(([course, { people: rows = [] }]) => rows.map(([id, first, last, display, user, role]) => ({ id, first, last, display, user, role, course }))), ownUser());
-  };
+  const listed = () => Object.entries(lists.courses).flatMap(([course, { people: rows = [] }]) => rows.map(([id, first, last, display, user, role]) => ({ id, first, last, display, user, role, course })));
+  const index = () => { people = buildPeople(listed(), ownUser()); };
   const save = () => {
     saving ||= setTimeout(() => { saving = null; vault.save(RECORD_FILE, record).catch((error) => log(`The record of hidden details could not be saved: ${error.message}`, 'error')); }, SAVE_DELAY_MS);
     saving.unref?.();
@@ -114,7 +119,11 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
     return record.labels[key].label;
   }
   const nobody = buildPeople([]);
-  const clean = (text, options = {}) => redact(text, { people: people || nobody, labelFor, ownNumber: record.ownNumber, ...options });
+  const hasList = (course) => Boolean(lists.courses[course]) && !lists.courses[course].closed;
+  // Names that are on no class list are looked for in what students wrote, and everywhere in a course without a list.
+  const clean = (text, { course = '', isStudentWork = false, savedAs = '' } = {}) => redact(text, {
+    people: people || nobody, labelFor, ownNumber: record.ownNumber, course, isStudentWork, lexicon, isCode: isCode(savedAs), guess: isStudentWork || (course && !hasList(course)) ? 'all' : 'tables',
+  });
   const total = (found) => [...found.values()].reduce((sum, count) => sum + count, 0);
 
   // What the window lists: one entry per document, with each label and how often it was used.
@@ -133,17 +142,15 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
 
   function document(id, { title, course, savedAs, kind = '' }, text) {
     requireList(course);
-    const result = clean(text, { course, isStudentWork: STUDENT_WORK.has(kind) });
+    const result = clean(text, { course, savedAs, isStudentWork: STUDENT_WORK.has(kind) });
     note(id, { title, course, savedAs }, result.found);
     return { text: result.text, hidden: total(result.found) };
   }
 
-  // The text of a file, or null when there is none to check: a scan, a picture, or a type that is not read.
-  async function textIn(file) {
+  // What is in a file, or null when it cannot be checked: a scan, a picture, or a type that is not read.
+  async function contentsOf(file) {
     if (!extractor.canRead(file)) return null;
-    let text;
-    try { ({ text } = await textOf(file)); } catch { return null; }
-    return OFFICE.test(file) && text.replace(/\s/g, '').length < MIN_TEXT ? null : text;
+    try { return await textOf(file); } catch { return null; }
   }
 
   const page = ({ url, title, text }) => {
@@ -154,35 +161,47 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
     return { text: result.text, hidden: total(result.found) };
   };
 
-  // The part of a path the student or a classmate chose. Folders above it, such as the home folder, are not Avenue's.
-  const chosenPart = (file) => { const relative = path.relative(root(), file); return relative.startsWith('..') ? path.basename(file) : relative; };
-
-  // What an assistant gets for a downloaded file: its redacted text, and a path it may open. The original is never
-  // changed; when something in it is hidden, the path is that of a redacted text copy.
-  async function file(entry) {
-    const answered = await choose(entry);
-    if (answered.path) released.add(answered.path);
-    return answered;
-  }
-  async function choose({ id, title, course, kind, savedAs }) {
-    const text = await textIn(savedAs);
-    if (record.allowedFiles.includes(id)) return { text, path: savedAs, hidden: 0, note: '', isAllowed: true };
-    const isNamed = clean(chosenPart(savedAs), { course, isStudentWork: true }).found.size > 0;
-    if (text === null) {
-      if (isNamed || STUDENT_WORK.has(kind)) {
-        if (!record.unchecked[id]) { record.unchecked[id] = { title, course, savedAs }; save(); }
-        return { text, path: '', hidden: 0, note: 'It could not be checked for personal details, so its location is not shared. The student can allow it in Avenue Sync under Hidden from AI.' };
-      }
-      return { text, path: savedAs, hidden: 0, note: 'Not checked for personal details, because it has no text to read.' };
+  // What an assistant gets for a downloaded file: its redacted text, and a path it may open. That path is always in the
+  // folder for assistants, so it never leads to the originals, which are never changed. A file is there as it is only
+  // when all of it was checked and nothing in it is personal; otherwise there is a text copy with labels in it.
+  async function file({ id, title, course, kind, savedAs }) {
+    const isStudentWork = STUDENT_WORK.has(kind);
+    const contents = await contentsOf(savedAs);
+    if (record.allowedFiles.includes(id)) return { text: contents?.text ?? null, path: await handOut(id, path.basename(savedAs), savedAs), hidden: 0, note: '', isAllowed: true };
+    requireList(course);
+    if (!contents) {
+      if (!record.unchecked[id]) { record.unchecked[id] = { title, course, savedAs }; save(); }
+      await fsp.rm(path.join(copies, folderName(id)), { recursive: true, force: true });
+      return { text: null, path: '', hidden: 0, note: UNCHECKED };
     }
-    const result = document(id, { title, course, kind, savedAs }, text);
-    if (!result.hidden && !isNamed) return { ...result, path: savedAs, note: '' };
-    await fsp.mkdir(copies, { recursive: true, mode: 0o700 });
-    const copy = path.join(copies, copyName(id));
-    const temporary = `${copy}.${crypto.randomUUID()}.tmp`;
-    await fsp.writeFile(temporary, result.text, { mode: 0o600 });
+    if (record.unchecked[id]) { delete record.unchecked[id]; save(); }
+    const result = document(id, { title, course, kind, savedAs }, contents.text);
+    const name = clean(path.basename(savedAs), { course, isStudentWork: true }).text;
+    const left = contents.unread + result.text.split(LEFT_OUT).length - 1;
+    const isWhole = !isStudentWork && !result.hidden && !left && !isMarkup(savedAs) && !clean(contents.about, { course }).found.size;
+    if (isWhole) return { ...result, path: await handOut(id, name, savedAs), note: '' };
+    const parts = left ? ` ${left} ${left === 1 ? 'part of it, such as a picture or a note, could not be checked and is' : 'parts of it, such as pictures or notes, could not be checked and are'} left out.` : '';
+    return { ...result, path: await handOut(id, isPlain(savedAs) && !isMarkup(savedAs) ? name : `${name}.txt`, null, result.text), note: `A text copy${result.hidden ? ' with personal details hidden' : ''}. The original is unchanged.${parts}` };
+  }
+
+  // Puts a copy of `source`, or `text`, in the folder for assistants, and takes away what was there for this item before.
+  async function handOut(id, wanted, source, text) {
+    const name = wanted.replace(/[/\\:*?"<>|\u0000-\u001f]/g, '-').slice(-180);
+    const folder = path.join(copies, folderName(id));
+    const copy = path.join(folder, name);
+    released.add(copy);
+    await fsp.mkdir(folder, { recursive: true, mode: 0o700 });
+    for (const other of await fsp.readdir(folder)) if (other !== name) await fsp.rm(path.join(folder, other), { recursive: true, force: true });
+    const from = source && await fsp.stat(source);
+    if (from) {
+      const there = await fsp.stat(copy).catch(() => null);
+      if (there?.size === from.size && Math.abs(there.mtimeMs - from.mtimeMs) < 2) return copy;
+    }
+    const temporary = path.join(copies, `${crypto.randomUUID()}.tmp`);
+    // On a Mac this shares the disk space of the original until one of the two is changed.
+    if (from) { await fsp.copyFile(source, temporary, fs.constants.COPYFILE_FICLONE); await fsp.chmod(temporary, 0o600); await fsp.utimes(temporary, from.atime, from.mtime); } else await fsp.writeFile(temporary, text, { mode: 0o600 });
     await fsp.rename(temporary, copy);
-    return { ...result, path: copy, note: 'A text copy with personal details hidden. The original is unchanged.' };
+    return copy;
   }
 
   // One title, name, comment or message. The same ones are listed again and again, so the window says what was hidden in
@@ -194,6 +213,9 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
     if (labels.some((label) => !before[label])) note(ANSWERS, { title: 'Titles, lists and messages', course: '' }, new Map([...Object.entries(before), ...labels.map((label) => [label, 1])]));
     return result;
   }
+
+  // An error can quote the path of an original.
+  const withoutPlaces = (text) => [[root(), 'the download folder'], [os.homedir(), '~']].reduce((out, [place, called]) => (place.length > 3 ? out.replaceAll(place, called) : out), text);
 
   // The last check on everything that leaves: titles, names of files, comments, links and errors.
   function answer(value) {
@@ -207,9 +229,9 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
     };
     const walk = (item, at, key) => {
       if (typeof item === 'string') {
-        if (key === 'id' || key === 'root') return item;
-        if (key === 'path' || key === 'saved') return released.has(item) || !line(chosenPart(item), at).found.size ? item : '[path hidden]';
-        return /^https?:\/\/\S+$/.test(item) ? link(item, at) : line(item, at).text;
+        if (key === 'id') return item;
+        if (key === 'path' || key === 'saved') return !item || released.has(item) ? item : '[path hidden]';
+        return /^https?:\/\/\S+$/.test(item) ? link(item, at) : line(withoutPlaces(item), at).text;
       }
       if (!item || typeof item !== 'object' || asIs.has(item)) return item;
       if (Array.isArray(item)) return item.map((one) => walk(one, at, key));
@@ -237,15 +259,15 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
       const readable = [];
       await inParallel(entries, FILES_AT_ONCE, async (entry) => {
         if (run !== generation) return;
-        const text = await textIn(entry.savedAs);
+        const contents = await contentsOf(entry.savedAs);
         progress.done += 1;
-        if (text === null) {
+        if (!contents) {
           skipped += 1;
-          if (STUDENT_WORK.has(entry.kind)) unchecked[entry.id] = { title: entry.title, course: entry.course, savedAs: entry.savedAs };
+          unchecked[entry.id] = { title: entry.title, course: entry.course, savedAs: entry.savedAs };
           return;
         }
         readable.push(entry);
-        if (entry.kind === 'assignment-submission') for (const number of new Set(text.match(/(?<!\d)\d{9}(?!\d)/g))) numbers.set(number, (numbers.get(number) || 0) + 1);
+        if (entry.kind === 'assignment-submission') for (const number of new Set(contents.text.match(/(?<!\d)\d{9}(?!\d)/g))) numbers.set(number, (numbers.get(number) || 0) + 1);
       });
       if (run !== generation) return null;
       const [first, second] = [...numbers].sort((a, b) => b[1] - a[1]);
@@ -296,8 +318,10 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
       return labels.map((label) => values.get(label) ?? '');
     },
     originalOf: async (id) => { await loaded; return (record.documents[id] || record.unchecked[id])?.savedAs || ''; },
-    setPersonal: async (keyOrLabel, isPersonal) => { await loaded; await toggle('notPersonal', keyOfLabel(keyOrLabel) || keyOrLabel, !isPersonal); },
-    setAllowed: async (id, on) => { await loaded; released.clear(); await toggle('allowedFiles', id, on); },
+    setPersonal: async (keyOrLabel, isPersonal) => { await loaded; await toggle('notPersonal', keyOfLabel(keyOrLabel) || keyOrLabel, !isPersonal); await fsp.rm(copies, { recursive: true, force: true }); },
+    setAllowed: async (id, on) => { await loaded; released.clear(); await toggle('allowedFiles', id, on); await fsp.rm(path.join(copies, folderName(id)), { recursive: true, force: true }); },
+    // Any other files on this computer, with everyone on the class lists as names to look for. The copies go beside them.
+    redactOthers: async (inputs) => { await ready().catch(() => {}); return redactFiles({ inputs, output: defaultOutput(inputs), rows: listed() }); },
     forget: async () => {
       await loaded;
       generation += 1;

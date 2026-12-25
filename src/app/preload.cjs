@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld('avenue', Object.freeze({
   reveal: (labels) => invoke('avenue:reveal', labels),
   setPersonal: (value, on) => invoke('avenue:set-personal', { value, on }),
   setAllowed: (id, on) => invoke('avenue:set-allowed', { id, on }),
+  redactFiles: (folders) => invoke('avenue:redact-files', { folders }),
+  redactedValues: () => invoke('avenue:redacted-values'),
   openOriginal: (id) => invoke('avenue:open-original', id),
   onLog: (callback) => { ipcRenderer.on('avenue:log', (_event, value) => callback(value)); },
   onProgress: (callback) => { ipcRenderer.on('avenue:progress', (_event, value) => callback(value)); },

@@ -132,7 +132,7 @@ pre { overflow-wrap:anywhere; white-space:pre-wrap; padding:14px; background:var
 .grow { flex:1; min-width:0; overflow-wrap:anywhere }
 .assistant[data-state=connected] small { color:var(--good) }
 details[open] summary { margin-bottom:14px }
-#documents li+li,#unchecked li+li,#notPersonal li+li { border-top:1px solid var(--line) }
+#documents li+li,#unchecked li+li,#notPersonal li+li,#others>li+li { border-top:1px solid var(--line) }
 .document { margin:0; padding:14px 20px }
 .document>summary small { display:inline; margin-left:10px }
 .document>summary b { overflow-wrap:anywhere }
@@ -140,6 +140,8 @@ details[open] summary { margin-bottom:14px }
 .document .tools { margin-bottom:8px; flex-wrap:wrap }
 .value { overflow-wrap:anywhere; user-select:text }
 code { font:12.5px ui-monospace,Menlo,Consolas,monospace; color:var(--accent); overflow-wrap:anywhere }
+#othersPart { margin:10px 0 18px }
+#others:empty { display:none }
 #uncheckedPart h2,#notPersonalPart h2 { margin:24px 0 6px }
 #interval { width:90px }
 #kinds { display:grid; grid-template-columns:repeat(auto-fit,minmax(184px,1fr)); gap:18px; padding:20px }

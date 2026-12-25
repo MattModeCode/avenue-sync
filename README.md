@@ -73,23 +73,25 @@ Course switches control default searches and syncs. Asking for a specific course
 
 ### Hidden from AI
 
-Personal details are taken out on your computer before an assistant gets anything through Avenue Sync. No AI model or outside service does the checking: it is a set of fixed rules plus the class lists of your own courses.
+Personal details are taken out on your computer before an assistant gets anything through Avenue Sync. No AI model or outside service does the checking: it is a set of fixed rules plus the class lists of your own courses. The rules are a separate tool, [fippa-redact](https://github.com/MattModeCode/fippa-redact), which works on any computer without Avenue Sync.
 
 | Hidden | What the assistant sees |
 | --- | --- |
 | Your name, student number, MacID and email | `[Alex]`, `[Alex's student number]`, … |
 | Names, student numbers, MacIDs and emails of other students | `[Student 12]`, `[Student number 3]`, … |
+| Names on no class list, in student work and in courses whose class list is closed | `[Person 4]` |
 | Phone numbers, home addresses, birth dates, SINs, health and payment card numbers | `[Phone 1]`, `[Address 1]`, … |
 | Passwords and passcodes, including those in meeting links | `[Password 1]` |
 
 - **It covers every answer.** Files, pages, grades, comments, announcements, the calendar, titles, file names, links and error messages all go through the same check. Searching for a classmate's name finds nothing. Class lists are refused.
-- **Your files never change.** When a file holds personal details, the assistant gets a text copy with labels in it. The original stays as it was.
+- **Your files never change.** Assistants only get copies, in a folder of their own, and are never told where your downloads are. When a file holds personal details, or a part of it could not be checked, the copy is plain text with labels in it.
 - **You can see what was hidden.** Open **Hidden from AI** for each document and the value behind every label. There you can also mark a value as not personal, or share a file as is. Assistants have no way to open this page.
-- **If it cannot check, it does not share.** Without the class lists, nothing is answered. A scanned submission is not located until you allow it.
+- **If it cannot check, it does not share.** Without the class lists, nothing is answered. Scans, pictures, videos, zip files and other types it cannot read stay on your computer until you allow them, one by one, under **Hidden from AI**.
+- **It works on your other files too.** Under **Other files**, choose files or a whole folder. You get redacted text copies beside them, ready to give to any assistant, and the originals stay as they were.
 
 Instructors and teaching assistants stay visible in the courses they teach, and grades stay visible without a name. What counts as personal follows Ontario's [FIPPA](https://www.ontario.ca/laws/statute/90f31) and McMaster's [Data and Information Classification Policy](https://secretariat.mcmaster.ca/app/uploads/Data-and-Information-Classification-Policy.pdf).
 
-Know the limits. Text inside pictures and scans is not read. A nickname, or someone who is on no class list and has no label such as *Name:* beside them, can be missed. An assistant that can open files on your computer can still open your download folder directly, so do not give it that folder.
+Know the limits. Text inside pictures is not read, so a document that is shared with its pictures can show a name in one. A nickname or an unusual name on no class list can be missed. An assistant that can open files on your computer can still open your download folder directly, so do not give it that folder.
 
 ### Terminal
 
@@ -114,10 +116,10 @@ Title searches use a 15-minute cache. Add `--fresh` for a new lookup or `--json`
 ## Files and privacy
 
 - The desktop app holds your McMaster session and saves the password using operating-system encryption. The command connects over loopback with a per-launch token. Other programs running under your OS account may access local data.
-- Course files, the course index and extracted text stay on your computer. Material returned to a connected assistant may be sent to its provider, with [personal details hidden](#hidden-from-ai). Class lists and the record of what was hidden are encrypted by the operating system. Keep private paths, course content and logs out of public issues.
+- Course files, the course index and extracted text stay on your computer. The extracted text is encrypted. Material returned to a connected assistant may be sent to its provider, with [personal details hidden](#hidden-from-ai). Class lists and the record of what was hidden are encrypted by the operating system. The app refuses to start with remote debugging on, so another program cannot read its window. Keep private paths, course content and logs out of public issues.
 - Everything is read-only on Avenue. The app refuses addresses that start a quiz attempt, submit a form, launch an outside tool or sign you out. Opening a page or file can still count as a visit, and a feedback page is marked as read, as in a browser.
 - Sync preserves existing files. It reuses matching contents and saves different versions under numbered names. Missing items can download again. After upgrading from v1.0.0, **Sync now** fetches older items once to verify them before local text search. Reading a single item verifies just that item.
-- **Account → Sign out and forget account** clears the saved sign-in, index, text cache, class lists, the record of what was hidden and sync preferences. Downloaded files and assistant registrations remain.
+- **Account → Sign out and forget account** clears the saved sign-in, index, text cache, copies for assistants, class lists, the record of what was hidden and sync preferences. Downloaded files and assistant registrations remain.
 
 ## Build from source
 

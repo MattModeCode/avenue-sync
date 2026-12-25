@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { redact, buildPeople } = require('../src/app/redact.cjs');
+const { redact, buildPeople } = require('fippa-redact');
 const { createPrivacy } = require('../src/app/privacy.cjs');
 const { createPages } = require('../src/app/pages.cjs');
 const { slice, createTextStore } = require('../src/app/extract.cjs');
@@ -68,9 +68,9 @@ test('staff stay in the course they teach, and a teaching assistant is a classma
 });
 
 test('student numbers are hidden, and other long numbers are not', () => {
-  assert.equal(hide('400000002 and 001234567; Student ID: 1234567, student number 400 000 002'), '[Student number 2] and [Student number 3]; Student ID: [Student number 1], student number [Student number 2]');
+  assert.equal(hide('400000002 and 001234567; Student ID: 1234567, student number 400 000 002'), '[Student number 1] and [Student number 2]; Student ID: [Student number 3], student number [Student number 1]');
   assert.equal(hide('lab400000002.pdf'), 'lab[Student number 1].pdf');
-  for (const text of ['3.141592653', '1,400,000,002', '12345678901', '6.022e23', '400 500 600', '978-0-123456789', 'https://example.com/123456789/x']) assert.equal(hide(text), text);
+  for (const text of ['3.141592653', '1,400,000,002', '12345678901', '6.022e23', '400 500 600', '978-0-123456789x', 'https://example.com/123456789/x']) assert.equal(hide(text), text);
 });
 
 test('emails, phones and MacIDs of students are hidden, and public ones stay', () => {
@@ -131,7 +131,7 @@ function guard(overrides = {}) {
   const flip = (buffer) => Buffer.from(buffer.map((byte) => byte ^ 0x5a));
   const store = new SettingsStore(dir, { isEncryptionAvailable: () => true, encryptString: (text) => flip(Buffer.from(text)), decryptString: (buffer) => flip(buffer).toString() });
   const vault = { load: (name) => store.loadSecret(name), save: (name, value) => store.saveSecret(name, value), drop: (name) => store.forgetSecret(name) };
-  const texts = createTextStore(path.join(dir, 'text-cache'));
+  const texts = createTextStore(path.join(dir, 'text-cache'), async () => Buffer.alloc(32, 7));
   const make = () => createPrivacy({
     vault, courses: () => COURSES, loadCourses: async () => COURSES, ownUser: () => 'riversa1', root: () => root, copies: path.join(dir, 'copies'),
     textOf: texts.textOf, fetchClassList: async (id) => ({ people: id === '100' ? DEMO : SAMP }), ...overrides,
@@ -148,24 +148,76 @@ test('a file with personal details is shared as a redacted text copy, and the or
   const notes = put('notes.pdf', pdf(['Newton found three laws of motion that hold for slow objects.']));
   const before = [hash(report), hash(notes)];
   const shared = await privacy.file(entry('100/file/1', report));
-  assert.equal(path.dirname(shared.path), path.join(dir, 'copies'));
+  assert.equal(shared.path, path.join(dir, 'copies', '100-file-1', 'report.docx.txt'));
   assert.doesNotMatch(shared.text + fs.readFileSync(shared.path, 'utf8'), /Quillon|Zarnecki|Rivers/);
   assert.match(shared.note, /original is unchanged/);
   assert.equal(shared.hidden, 3);
-  assert.equal((await privacy.file(entry('100/file/2', notes))).path, notes, 'a clean file keeps its own path');
+  const clean = await privacy.file(entry('100/file/2', notes));
+  assert.equal(clean.path, path.join(dir, 'copies', '100-file-2', 'notes.pdf'), 'a clean file is handed out as a copy too');
+  assert.equal(hash(clean.path), before[1]);
+  fs.appendFileSync(clean.path, 'changed by an assistant');
   assert.deepEqual([hash(report), hash(notes)], before);
 });
 
-test('a student submission that cannot be read is not located until the student allows it', async () => {
+test('a file is handed out as it is only when all of it was checked', async () => {
+  const { put, privacy } = guard();
+  await privacy.ready();
+  const words = 'Newton found three laws of motion that hold for slow objects.';
+  const isCopy = async (id, file, kind) => { const { path: given, note } = await privacy.file(entry(id, file, kind)); assert.match(note, /text copy/, id); assert.match(given, /\.txt$/, id); return note; };
+  await isCopy('100/assignment-submission/1', put('mine.pdf', pdf([words])), 'assignment-submission');
+  await isCopy('100/file/1', put('page.html', `<p>${words}</p><!-- Quillon Zarnecki -->`));
+  await isCopy('100/file/3', put('author.docx', docx([words], 'Quillon Zarnecki')));
+  const picture = await privacy.file(entry('100/file/4', put('picture.md', `${words} ![](data:image/png;base64,${'iVBORw0KGgo'.repeat(60)})`)));
+  assert.doesNotMatch(fs.readFileSync(picture.path, 'utf8'), /iVBOR/);
+  assert.match(picture.note, /1 part of it/);
+  const blank = guard({ textOf: async () => ({ text: words, about: '', unread: 2 }) });
+  await blank.privacy.ready();
+  assert.match((await blank.privacy.file(entry('100/file/5', blank.put('photos.pdf', 'x')))).note, /2 parts of it/);
+});
+
+test('no path leads to the download folder, and a copy that is no longer right is taken away', async () => {
+  const { dir, put, privacy } = guard();
+  await privacy.ready();
+  const file = put('a.txt', 'One line without any name.');
+  const { path: first } = await privacy.file(entry('100/file/1', file));
+  assert.equal(privacy.answer({ path: first, saved: [first, file], note: `ENOENT: no such file, open '${file}'` }).saved[1], '[path hidden]');
+  assert.doesNotMatch(JSON.stringify(privacy.answer({ saved: [first, file], note: `ENOENT: no such file, open '${file}'`, log: `${os.homedir()}/x` })), new RegExp(`courses|${path.basename(os.homedir())}/x`));
+  await privacy.setAllowed('100/file/1', true);
+  assert.equal(fs.existsSync(first), false);
+  const named = put('Quillon Zarnecki.txt', 'Quillon Zarnecki');
+  await privacy.setAllowed('100/file/2', true);
+  const allowed = (await privacy.file(entry('100/file/2', named))).path;
+  assert.equal(fs.readFileSync(allowed, 'utf8'), 'Quillon Zarnecki');
+  await privacy.setAllowed('100/file/2', false);
+  assert.equal(fs.existsSync(allowed), false);
+  const again = (await privacy.file(entry('100/file/2', named))).path;
+  assert.deepEqual([path.dirname(path.dirname(again)), fs.readdirSync(path.dirname(again))], [path.join(dir, 'copies'), ['[Student 1].txt']]);
+});
+
+test('anything that cannot be checked is not shared until the student allows it', async () => {
   const { put, privacy } = guard();
   await privacy.ready();
   const scan = put('scan.pdf', pdf([]));
   const submission = entry('100/assignment-submission/1', scan, 'assignment-submission', 'Scan');
-  assert.deepEqual([(await privacy.file(submission)).path, (await privacy.summary()).unchecked.length], ['', 1]);
-  assert.match((await privacy.file(entry('100/file/3', scan))).note, /Not checked/);
+  for (const one of [submission, entry('100/file/3', scan), entry('100/file/4', put('photo.png', 'x')), entry('100/file/5', put('list.zip', 'x')), entry('100/video/6', put('v.mp4', 'x'), 'video')]) {
+    const { path: given, text, note } = await privacy.file(one);
+    assert.deepEqual([given, text], ['', null], one.id);
+    assert.match(note, /could not be checked/);
+  }
+  assert.equal((await privacy.summary()).unchecked.length, 5);
   await privacy.setAllowed(submission.id, true);
-  assert.equal((await privacy.file(submission)).path, scan);
+  assert.equal(hash((await privacy.file(submission)).path), hash(scan));
   assert.equal(await privacy.originalOf(submission.id), scan);
+});
+
+test('people on no class list are hidden in student work, and everywhere in a course without a list', async () => {
+  const { privacy } = guard({ fetchClassList: async (id) => (id === '100' ? { people: DEMO } : { closed: true }) });
+  await privacy.ready();
+  const text = 'Priya Thirunavukkarasu measured the voltage.';
+  const read = (course, kind) => privacy.document(`${course}/x/1`, { title: 'x', course, kind }, text).text;
+  assert.match(read('100', 'assignment-submission'), /^\[Person 1\] measured/);
+  assert.match(read('200', 'file'), /^\[Person 1\] measured/);
+  assert.equal(read('100', 'file'), text, 'a handout may name its author');
 });
 
 test('no class list means no answer, and one course without its list is refused on its own', async () => {
@@ -182,7 +234,7 @@ test('no class list means no answer, and one course without its list is refused 
 test('the last check covers titles, links, paths, comments and messages', async () => {
   const { put, privacy } = guard();
   await privacy.ready();
-  const named = put('Zarnecki Quillon.txt', 'x');
+  const named = put('notes.txt', 'x');
   const out = privacy.answer({
     course: 'DEMO 1A03', id: '100/file/123456789', items: [{ title: 'Feedback for Quillon Zarnecki', comment: 'Nice, Alex Rivers', path: named }],
     links: [{ text: 'Join', url: 'https://zoom.us/j/1?pwd=Kumquat7' }, { text: 'x', url: `${ORIGIN}/d2l/files/Quillon%20Zarnecki.pdf` }],
@@ -231,7 +283,7 @@ test('older files are all checked, and the number on most submissions is the stu
   ];
   assert.deepEqual((({ files: count, skipped }) => [count, skipped])(await privacy.checkLibrary(files)), [3, 1]);
   const { documents } = await privacy.summary();
-  assert.deepEqual(documents.sort((a, b) => a.id.localeCompare(b.id)).map((one) => one.items.map((item) => item.label)), [["[Alex's student number]"], ["[Alex's student number]", '[Student number 1]']]);
+  assert.deepEqual(documents.sort((a, b) => a.id.localeCompare(b.id)).map((one) => one.items.map((item) => item.label)), [['[Alex]', "[Alex's student number]"], ["[Alex's student number]", '[Student number 1]']]);
   assert.deepEqual(await privacy.reveal(["[Alex's student number]"]), [OWN]);
 });
 

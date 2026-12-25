@@ -14,13 +14,29 @@ Reviewed against [5bdb526](https://github.com/MattModeCode/avenue-sync/tree/5bdb
 | Local boundary | IPC checks the settings window, main frame and page URL. Session checks read a bounded HTML prefix. The app reports incomplete downloads through status and waiting clients. | Run the session tests and Electron smoke test. |
 | Packaging | Smoke tests now load the renderer, start the copied MCP server with the app executable, list tools and call status. Release builds also read synthetic PDF and DOCX files through the packaged worker. | Run `npm run dist` and `node scripts/check-package.cjs` on the target platform. |
 
+## Personal details, December 25, 2026
+
+A second review followed every way that course data can leave the app for an assistant. Each gap below was closed in 1.3.0.
+
+| Gap | What changed |
+| --- | --- |
+| Files without personal details were given by their real path, next to files that have some. | Assistants get copies in a folder of their own. No answer names the download folder or the home folder. |
+| Only scanned submissions were held back. Handout scans, pictures, videos and zip files were located. | Nothing that cannot be read is shared until the student allows that file. |
+| An original could be passed on with a name in its notes, form fields, attachments, author, tracked changes or picture descriptions. | All of these are checked. If one holds a detail or cannot be read, the assistant gets a text copy. |
+| In a course with a closed class list, names went through. | Names are looked for everywhere in such a course. |
+| The text of downloaded files was kept in the clear in the app's folder. | It is encrypted with a key from the operating system. Without a key, nothing is kept. |
+| Another program could start the app with remote debugging and read its window. | The app exits when it is asked for that. Its window cannot be captured while hidden values are on it. |
+| A copy stayed after the student took back permission. | Outdated copies are removed. |
+
+To check, run `npm test` and `npm run test:electron`. The second one asks the running app every question an assistant can, and looks for the invented personal details in each answer and each file that is handed out.
+
 ## Upgrade behaviour
 
 Older downloads have no stored digest. Scheduled sync leaves existing legacy files alone. A manual sync fetches the selected courses’ older items once for comparison, which can use substantial bandwidth. A single read or download verifies just the requested item. Local text search reports unverified items separately. Files that no longer match are preserved and new copies get numbered names.
 
 ## Verification and limits
 
-- The 130-test suite passed locally. Electron startup, the packaged MCP bridge and document extraction passed on Apple silicon. The interface was exercised with sample enrolments at desktop and compact widths.
+- The 130-test suite of that review passed locally. Electron startup, the packaged MCP bridge and document extraction passed on Apple silicon. The interface was exercised with sample enrolments at desktop and compact widths.
 - Assistant registration was checked with temporary Codex and Claude Code profiles. Claude Desktop configuration was tested with fixtures. A fresh Microsoft sign-in, a live course download and an interactive Claude Desktop session remain unverified.
 - The production dependency audit reported no advisories. Updating the transitive `tar` dependency removed the high-severity build finding. The development audit still reported 11 moderate findings in the packaging tree involving `glob` and `minimatch`. The suggested forced fix downgrades the builder across a major version. Recheck the build chain before releasing.
 - Windows and Intel Mac packages were not run locally. The release workflow checks the package matching the runner architecture. This review covers normal use and failure cases. It does not certify protection against another process with access to the same OS account.

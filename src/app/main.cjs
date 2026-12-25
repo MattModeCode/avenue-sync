@@ -4,6 +4,7 @@
 // request or automatically, and serves a local API for the `avenue` command (and its MCP server).
 
 const { app, BrowserWindow, ipcMain, Menu, Notification, Tray, shell, nativeImage, net, session, safeStorage, powerMonitor, dialog } = require('electron');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -25,6 +26,7 @@ const { buildFiles, buildCourses } = require('./report.cjs');
 const { buildIndex } = require('./dedupe.cjs');
 const { createCatalog, wordMatcher, uniqueDeadlines } = require('../sync/avenue/catalog.cjs');
 const extractor = require('./extract.cjs');
+const { whatWasHidden } = require('fippa-redact');
 const { createPages, SAVED_FOLDER } = require('./pages.cjs');
 const { createPrivacy } = require('./privacy.cjs');
 const { courseOf } = require('../sync/avenue/reach.cjs');
@@ -36,9 +38,11 @@ const SETTINGS_FILE = 'settings.json';
 const COURSES_FILE = 'courses.json';
 const MANIFEST_FILE = 'avenue-manifest.json';
 const CATALOG_FILE = 'catalog.json';
-const TEXT_CACHE_DIR = 'text-cache';
+const TEXT_CACHE_DIR = 'read-files';
+const CACHE_KEY = 'read-files-key.bin';
 const SCRATCH_DIR = 'scratch';
-const COPIES_DIR = 'redacted-copies';
+// Left by version 1.2 and older: text in the clear, and copies beside the app's own files.
+const OLD_DIRS = ['text-cache', 'redacted-copies'];
 // Answers that hold nothing from Avenue but course names, so they need no class lists first.
 const OPEN_ANSWERS = new Set(['status', 'courses', 'openSettings', 'setAuto', 'signIn', 'sync']);
 const FILES_AT_ONCE = 4;
@@ -79,6 +83,7 @@ let texts;
 let pages;
 let privacy;
 let hasCheckedFiles = false;
+let lastRedacted = ''; // the folder made by Hide details in other files
 let running = 0;
 let progress = null;
 let resetting = false;
@@ -89,6 +94,8 @@ const hidden = createHiddenBrowser({ BrowserWindow, session, log });
 const netFetch = createNetFetch(net);
 const userFile = (name) => path.join(app.getPath('userData'), name);
 const rootFolder = () => settingsModel.expandHome(settings.root);
+// The only folder assistants are given paths in. It is not inside the app's own folder, where the course index is.
+const assistantsFolder = () => `${app.getPath('userData')} for assistants`;
 
 function log(message, kind = 'info') {
   activity = [...activity.slice(-(LOG_LIMIT - 1)), { time: Date.now(), message, kind }];
@@ -209,9 +216,23 @@ const createGuard = () => createPrivacy({
   loadCourses: knownCourses,
   ownUser: () => settings.macId,
   root: rootFolder,
-  copies: userFile(COPIES_DIR),
+  copies: assistantsFolder(),
   textOf: (file) => texts.textOf(file),
   log,
+});
+
+// The text of files that were read, encrypted with a key that the system keychain guards.
+let cacheKey = null;
+const createTexts = () => extractor.createTextStore(userFile(TEXT_CACHE_DIR), () => {
+  cacheKey ||= (async () => {
+    const saved = await store.loadSecret(CACHE_KEY).catch(() => null);
+    if (saved) return Buffer.from(saved, 'base64');
+    const key = crypto.randomBytes(32);
+    await store.saveSecret(CACHE_KEY, key.toString('base64'));
+    return key;
+  })();
+  cacheKey.catch(() => { cacheKey = null; });
+  return cacheKey;
 });
 
 // Every downloaded file once, for the window: at the first sign-in after a launch, and after new downloads.
@@ -310,6 +331,8 @@ const createAvenuePages = () => createPages({
   clean: (page) => privacy.page(page),
 });
 
+// Avenue sends some pages packed with their pictures in one zip file, which has no links to look for.
+const linksIn = (bytes) => (bytes.subarray(0, 2).toString() === 'PK' ? [] : extractor.htmlLinks(bytes.toString('utf8')));
 const usable = async (entry) => entry?.status === 'ok' && entry.sha256 && await avenue.safeFile(rootFolder(), entry.savedAs, entry.sha256);
 const shared = (id, entry) => privacy.file({ id, title: entry.title, course: entry.courseId, kind: entry.kind, savedAs: entry.savedAs });
 const downloadPick = (course) => ({ enabled: true, destination: settingsModel.courseSetting(settings, course.orgUnitId).destination });
@@ -328,7 +351,7 @@ function apiHandlers() {
   const refused = (error) => { throw error instanceof ApiError ? error : new ApiError(error.message); };
   return {
     status: () => ({
-      root: rootFolder(), autoSync: settings.autoSync,
+      autoSync: settings.autoSync,
       avenue: { running: running > 0, lastOkAt: health.at ? new Date(health.at).toISOString() : null, error: health.error, session: sessions.status('avenue').state },
     }),
     courses: async () => {
@@ -392,8 +415,8 @@ function apiHandlers() {
           if (!(await usable(entry))) throw new ApiError(`${id} could not be downloaded. See avenue log.`, 502);
         }
         const { text, path: file, hidden, note, isAllowed } = await shared(id, entry);
-        if (text === null) throw new ApiError(`${entry.title} cannot be read as text. ${file ? `It is saved at ${file}. ` : ''}${note}`, 415);
-        const links = offset === 0 && extractor.isHtml(entry.savedAs) ? extractor.htmlLinks(await fs.promises.readFile(entry.savedAs, 'utf8')) : [];
+        if (text === null) throw new ApiError(`${entry.title} cannot be read as text. ${file ? 'Use get for a copy of the file.' : note}`, 415);
+        const links = offset === 0 && extractor.isHtml(entry.savedAs) ? linksIn(await fs.promises.readFile(entry.savedAs)) : [];
         const result = { id, kind: entry.kind, title: entry.title, path: file, note, hidden, ...extractor.slice(text, offset, maxChars), links };
         return isAllowed ? privacy.allowed(result) : result;
       } catch (error) { return refused(error); }
@@ -420,7 +443,7 @@ function apiHandlers() {
           let text;
           try {
             if (!(await usable(entry))) { skipped += 1; continue; }
-            text = (await texts.textOf(entry.savedAs)).text;
+            ({ text } = await texts.textOf(entry.savedAs));
             // Hits come from the redacted text only. A file with no hit in the original cannot gain one, unless a label is searched for.
             if (extractor.findLines(text, matches, words, 1).length || words.some((word) => /[[\]]/.test(word))) text = privacy.document(id, { title: entry.title, course: entry.courseId, kind: entry.kind, savedAs: entry.savedAs }, text).text;
             else text = '';
@@ -637,11 +660,12 @@ async function signOut() {
     await Promise.all([store.saveSignInBlocks({}), store.saveSignInPending({}), store.saveSignInBackoff({})]);
     await privacy.forget();
     hasCheckedFiles = false;
-    for (const file of [COURSES_FILE, MANIFEST_FILE, CATALOG_FILE, TEXT_CACHE_DIR]) {
+    for (const file of [COURSES_FILE, MANIFEST_FILE, CATALOG_FILE, TEXT_CACHE_DIR, CACHE_KEY]) {
       await fs.promises.rm(userFile(file), { recursive: true, force: true });
     }
+    cacheKey = null;
     catalog = createCatalog(userFile(CATALOG_FILE));
-    texts = extractor.createTextStore(userFile(TEXT_CACHE_DIR));
+    texts = createTexts();
     pages.forget();
     activity = [];
     health = { at: null, text: 'Not synced yet', error: '' };
@@ -700,7 +724,15 @@ function registerIpc() {
     const named = (rows) => rows.map((row) => ({ ...row, course: codes.get(row.course) || '' })).sort((a, b) => a.course.localeCompare(b.course) || a.title.localeCompare(b.title));
     return { ...rest, documents: named(documents), unchecked: named(unchecked) };
   });
-  handle('avenue:reveal', (labels) => privacy.reveal([].concat(labels).map(String)));
+  handle('avenue:reveal', (labels) => { win.setContentProtection(true); return privacy.reveal([].concat(labels).map(String)); }); // kept out of screenshots
+  handle('avenue:redact-files', async ({ folders }) => {
+    const picked = await dialog.showOpenDialog(win, { properties: [folders === true ? 'openDirectory' : 'openFile', 'multiSelections'], buttonLabel: 'Hide personal details' });
+    if (picked.canceled) return null;
+    const { output, copied, refused, hidden } = await privacy.redactOthers(picked.filePaths);
+    if (copied) { lastRedacted = output; shell.showItemInFolder(output); }
+    return { copied, refused: refused.length, hidden: Object.values(hidden).reduce((sum, count) => sum + count, 0) };
+  });
+  handle('avenue:redacted-values', () => { win.setContentProtection(true); return lastRedacted ? whatWasHidden(lastRedacted) : []; });
   handle('avenue:set-personal', async ({ value, on }) => { await privacy.setPersonal(String(value), on === true); pages.forget(); checkFiles(); });
   handle('avenue:set-allowed', ({ id, on }) => privacy.setAllowed(String(id), on === true));
   handle('avenue:open-original', async (id) => {
@@ -723,9 +755,10 @@ app.whenReady().then(async () => {
   if (process.platform === 'darwin') startedHidden ||= app.getLoginItemSettings().wasOpenedAtLogin;
   store = new SettingsStore(app.getPath('userData'), safeStorage);
   catalog = createCatalog(userFile(CATALOG_FILE));
-  texts = extractor.createTextStore(userFile(TEXT_CACHE_DIR));
+  texts = createTexts();
   pages = createAvenuePages();
-  await fs.promises.rm(userFile(SCRATCH_DIR), { recursive: true, force: true }); // left by a crash mid-read
+  // SCRATCH_DIR is left by a crash mid-read.
+  for (const name of [SCRATCH_DIR, ...OLD_DIRS]) await fs.promises.rm(userFile(name), { recursive: true, force: true });
   try { settings = loadSettings(); } catch (error) {
     dialog.showErrorBox('Avenue Sync', error.message);
     app.exit(1);
@@ -747,6 +780,8 @@ app.whenReady().then(async () => {
     win.webContents.once('did-finish-load', async () => {
       try {
         if (!await win.webContents.executeJavaScript('window.ready')) throw new Error('Settings failed to load.');
+        // Documents from scripts/check-package.cjs, read by the threads of the app as it is packaged.
+        for (const file of (process.env.AVENUE_SYNC_SMOKE_FILES || '').split(path.delimiter).filter(Boolean)) if (!/Midterm handout/.test((await extractor.extract(file)).text)) throw new Error(`Could not read ${path.basename(file)}.`);
         // Exercise the copied stdio server through the same executable registered with assistants.
         const check = require('node:child_process').execFile(process.execPath, [cliFile, 'mcp'], {
           env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', AVENUE_SYNC_DATA: app.getPath('userData'), AVENUE_SYNC_NO_LAUNCH: '1' },
