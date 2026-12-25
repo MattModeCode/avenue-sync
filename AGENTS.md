@@ -13,6 +13,8 @@ Workflow, cheapest first:
 7. `avenue get ID...` downloads exactly those items and prints the saved paths. Use it when the student needs the file itself, not its text.
 8. `avenue sync --wait` downloads everything new. Only when the student asks for a full copy.
 
+Personal details are hidden before you see anything. A label such as `[Student 12]`, `[Student number 3]` or `[Email 2]` stands for a real value, and the same label always means the same value. The student's own details read like `[Alex]` and `[Alex's student number]`. Use labels as they are, in your answers too. Do not guess who or what they stand for, do not look for the original files, and do not ask for the values: the student can see them in the app under Hidden from AI. When a file holds such details, the path you get is that of a redacted text copy. If the student needs the original, tell them its title and let them open it. Class lists are refused, and searching for a classmate finds nothing.
+
 Rules: add `--json` only when you must parse; the default text is shorter. `--fresh` skips the cache. Do not turn on `avenue auto on` unless the student asks. Never ask for the student's password. If a command says sign-in is needed, run `avenue signin` while the student is there: it may send an approval to their phone, and it prints the number to enter. If that fails, ask them to open Avenue Sync once.
 
 The student connects you once with the Connect button in the app. Over MCP the same operations are the tools `avenue_find`, `avenue_read`, `avenue_grep`, `avenue_page`, `avenue_save`, `avenue_due`, `avenue_grades`, `avenue_calendar`, `avenue_news`, `avenue_get`, `avenue_sync`, `avenue_courses`, `avenue_files`, `avenue_status`, `avenue_signin`, `avenue_auto` and `avenue_log`.

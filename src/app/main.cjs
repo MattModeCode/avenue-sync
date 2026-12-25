@@ -17,6 +17,7 @@ const { createHiddenBrowser } = require('../hidden-browser.cjs');
 const { createScheduler } = require('../sync/scheduler.cjs');
 const { createLock } = require('../sync/lock.cjs');
 const avenue = require('../sync/avenue/sync.cjs');
+const core = require('../sync/avenue/core.cjs');
 const { createToken } = require('../token.cjs');
 const settingsModel = require('./settings.cjs');
 const { createApi, ApiError } = require('./api.cjs');
@@ -25,6 +26,8 @@ const { buildIndex } = require('./dedupe.cjs');
 const { createCatalog, wordMatcher, uniqueDeadlines } = require('../sync/avenue/catalog.cjs');
 const extractor = require('./extract.cjs');
 const { createPages, SAVED_FOLDER } = require('./pages.cjs');
+const { createPrivacy } = require('./privacy.cjs');
+const { courseOf } = require('../sync/avenue/reach.cjs');
 const { createPageReader } = require('../page-reader.cjs');
 const { installCommandLine, commandLineStatus, syncCliCopy, isTemporaryLocation } = require('./command-line.cjs');
 const connectAi = require('./connect-ai.cjs');
@@ -35,6 +38,10 @@ const MANIFEST_FILE = 'avenue-manifest.json';
 const CATALOG_FILE = 'catalog.json';
 const TEXT_CACHE_DIR = 'text-cache';
 const SCRATCH_DIR = 'scratch';
+const COPIES_DIR = 'redacted-copies';
+// Answers that hold nothing from Avenue but course names, so they need no class lists first.
+const OPEN_ANSWERS = new Set(['status', 'courses', 'openSettings', 'setAuto', 'signIn', 'sync']);
+const FILES_AT_ONCE = 4;
 const COURSE_LIST_TTL_MS = 6 * 60 * 60 * 1000;
 const GREP_BUDGET_MS = 40 * 1000;
 const GREP_SNIPPETS_PER_FILE = 2;
@@ -70,6 +77,8 @@ let health = { at: null, text: 'Not synced yet', error: '' };
 let catalog;
 let texts;
 let pages;
+let privacy;
+let hasCheckedFiles = false;
 let running = 0;
 let progress = null;
 let resetting = false;
@@ -179,12 +188,41 @@ async function createSessions() {
     log,
   });
   sessions.onChange(refreshTray);
+  sessions.onChange((_site, status) => { if (status.state === 'signed-in' && !hasCheckedFiles) checkFiles(); });
 }
 
 async function requireSession() {
   if (!settings.macId) throw new Error('Open Avenue Sync to sign in first.');
   if (await sessions.ensure('avenue', { automatic: true })) return;
   throw signInProblem('avenue', sessions.status('avenue'));
+}
+
+// ---- Hidden from AI ----
+
+const createGuard = () => createPrivacy({
+  vault: { load: (name) => store.loadSecret(name), save: (name, value) => store.saveSecret(name, value), drop: (name) => store.forgetSecret(name) },
+  fetchClassList: async (courseId) => {
+    await requireSession();
+    return retryOnExpiry(() => avenue.classList({ fetchFn: (url) => sessions.fetch('avenue', url), courseId }), requireSession);
+  },
+  courses: cachedCourses,
+  loadCourses: knownCourses,
+  ownUser: () => settings.macId,
+  root: rootFolder,
+  copies: userFile(COPIES_DIR),
+  textOf: (file) => texts.textOf(file),
+  log,
+});
+
+// Every downloaded file once, for the window: at the first sign-in after a launch, and after new downloads.
+function checkFiles() {
+  if (smokeTest || resetting) return;
+  hasCheckedFiles = true;
+  const seen = new Set();
+  const entries = Object.entries(readManifest()?.entries || {})
+    .filter(([, entry]) => entry.status === 'ok' && entry.savedAs && !seen.has(entry.savedAs) && seen.add(entry.savedAs))
+    .map(([id, entry]) => ({ id, title: entry.title, course: entry.courseId, kind: entry.kind, savedAs: entry.savedAs }));
+  privacy.checkLibrary(entries).catch((error) => { hasCheckedFiles = false; log(`Files could not be checked for personal details: ${error.message}`, 'error'); });
 }
 
 // ---- Work ----
@@ -221,6 +259,7 @@ async function passOver({ only, pick, verifyLegacy }) {
   });
   log(avenue.summarize(result), result.failed ? 'error' : 'success');
   notifyNew(result.downloaded);
+  if (result.downloaded) checkFiles();
   return result;
 }
 
@@ -268,9 +307,11 @@ const createAvenuePages = () => createPages({
     root: rootFolder(), name, body, folders: [SAVED_FOLDER, ...cachedCourses().filter((c) => c.orgUnitId === course).map((c) => c.code)],
   }),
   scratch: userFile(SCRATCH_DIR),
+  clean: (page) => privacy.page(page),
 });
 
 const usable = async (entry) => entry?.status === 'ok' && entry.sha256 && await avenue.safeFile(rootFolder(), entry.savedAs, entry.sha256);
+const shared = (id, entry) => privacy.file({ id, title: entry.title, course: entry.courseId, kind: entry.kind, savedAs: entry.savedAs });
 const downloadPick = (course) => ({ enabled: true, destination: settingsModel.courseSetting(settings, course.orgUnitId).destination });
 
 function apiHandlers() {
@@ -294,7 +335,15 @@ function apiHandlers() {
       if (!cachedCourses().length) await liveCourses().catch((error) => { throw new ApiError(error.message, 409); });
       return courseView();
     },
-    files: ({ course, limit }) => buildFiles(cachedCourses(), readManifest(), course, limit),
+    files: async ({ course, limit }) => {
+      const manifest = readManifest();
+      const rows = buildFiles(cachedCourses(), manifest, course, limit);
+      await new core.ConcurrencyPool(FILES_AT_ONCE).map(rows, async (row) => {
+        const { path: file, note } = await shared(row.id, manifest.entries[row.id]).catch((error) => ({ path: '', note: error.message }));
+        Object.assign(row, { path: file, note });
+      });
+      return rows;
+    },
     log: () => activity,
     openSettings: () => { showSettings(); return { opened: true }; },
     setAuto: (on) => { saveSettings({ ...settings, autoSync: on }); return { autoSync: settings.autoSync }; },
@@ -303,7 +352,11 @@ function apiHandlers() {
         const found = [];
         const wanted = await targets(course);
         const gaps = await avenue.askEach(wanted, async (target) => {
-          const result = await avenue.findTopics({ ...lookup(target, fresh), words, manifestFile: userFile(MANIFEST_FILE) });
+          const clean = (record) => {
+            const hide = (text) => (text ? privacy.line(text, { course: target.orgUnitId, kind: record.kind }).text : text);
+            return { ...record, title: hide(record.title), module: hide(record.module), file: hide(record.file) };
+          };
+          const result = await avenue.findTopics({ ...lookup(target, fresh), words, clean, manifestFile: userFile(MANIFEST_FILE) });
           found.push(result);
           return result.gaps;
         });
@@ -317,7 +370,14 @@ function apiHandlers() {
     get: async ({ ids }) => {
       if (fullPasses > 0) throw new ApiError('A full sync is running, so a download cannot start right now. Try again in a few minutes.', 409);
       const result = await tracked(() => runPass({ only: new Set(ids), pick: downloadPick })).catch((error) => { throw new ApiError(error.message); });
-      return { downloaded: result.downloaded, adopted: result.adopted, alreadyHad: result.have, failed: result.failed, missing: result.missing, unknown: result.unknown, saved: result.saved };
+      const { entries = {} } = readManifest() || {};
+      const onDisk = new Set(result.saved);
+      const files = [];
+      for (const id of ids) if (entries[id]?.status === 'ok' && onDisk.has(entries[id].savedAs)) files.push({ id, ...(await shared(id, entries[id]).catch((error) => { throw new ApiError(error.message); })) });
+      return {
+        downloaded: result.downloaded, adopted: result.adopted, alreadyHad: result.have, failed: result.failed, missing: result.missing, unknown: result.unknown,
+        saved: files.map((file) => file.path).filter(Boolean), notes: files.filter((file) => file.note).map((file) => ({ id: file.id, path: file.path, note: file.note })),
+      };
     },
     // The text of one item, downloading it first if it is not on disk yet, in pieces an assistant can page through.
     read: async ({ id, offset, maxChars }) => {
@@ -331,10 +391,11 @@ function apiHandlers() {
           if (result.unknown.includes(id)) throw new ApiError(`Avenue had an error for this course, so ${id} could not be looked up. Try again in a few minutes.`, 502);
           if (!(await usable(entry))) throw new ApiError(`${id} could not be downloaded. See avenue log.`, 502);
         }
-        if (!extractor.canRead(entry.savedAs)) throw new ApiError(`${path.basename(entry.savedAs)} cannot be read as text. It is saved at ${entry.savedAs}.`, 415);
-        const { text } = await texts.textOf(entry.savedAs);
+        const { text, path: file, hidden, note, isAllowed } = await shared(id, entry);
+        if (text === null) throw new ApiError(`${entry.title} cannot be read as text. ${file ? `It is saved at ${file}. ` : ''}${note}`, 415);
         const links = offset === 0 && extractor.isHtml(entry.savedAs) ? extractor.htmlLinks(await fs.promises.readFile(entry.savedAs, 'utf8')) : [];
-        return { id, title: entry.title, path: entry.savedAs, ...extractor.slice(text, offset, maxChars), links };
+        const result = { id, kind: entry.kind, title: entry.title, path: file, note, hidden, ...extractor.slice(text, offset, maxChars), links };
+        return isAllowed ? privacy.allowed(result) : result;
       } catch (error) { return refused(error); }
     },
     // Searches the text of what is already downloaded, within a time budget so one call cannot run for minutes.
@@ -360,10 +421,13 @@ function apiHandlers() {
           try {
             if (!(await usable(entry))) { skipped += 1; continue; }
             text = (await texts.textOf(entry.savedAs)).text;
+            // Hits come from the redacted text only. A file with no hit in the original cannot gain one, unless a label is searched for.
+            if (extractor.findLines(text, matches, words, 1).length || words.some((word) => /[[\]]/.test(word))) text = privacy.document(id, { title: entry.title, course: entry.courseId, kind: entry.kind, savedAs: entry.savedAs }, text).text;
+            else text = '';
           } catch { skipped += 1; continue; }
           searched += 1;
           for (const hit of extractor.findLines(text, matches, words, GREP_SNIPPETS_PER_FILE)) {
-            if (hits.length < limit) hits.push({ id, course: codeOf.get(entry.courseId) || entry.courseId, title: entry.title, at: hit.at, snippet: hit.snippet });
+            if (hits.length < limit) hits.push({ id, course: codeOf.get(entry.courseId) || entry.courseId, kind: entry.kind, title: entry.title, at: hit.at, snippet: hit.snippet });
           }
         }
         return { searched, skipped, unverified, hits };
@@ -388,7 +452,8 @@ function apiHandlers() {
       try {
         const result = await pages.save({ url });
         log(`Saved ${path.basename(result.path)}.`, 'success');
-        return result;
+        const { path: file, note } = await privacy.file({ id: `saved-${result.sha256}`, title: path.basename(result.path), course: courseOf(url), kind: privacy.kindOfPage(url), savedAs: result.path });
+        return { path: file, alreadyHad: result.alreadyHad, complete: result.complete, note };
       } catch (error) { return refused(error); }
     },
     grades: async ({ course }) => {
@@ -468,7 +533,13 @@ async function startApi() {
   const handlers = Object.fromEntries(Object.entries(apiHandlers()).map(([name, fn]) => [name, async (...args) => {
     if (resetting) throw new ApiError('Signing out. Try again later.', 409);
     requests++;
-    try { return await fn(...args); } finally { requests--; }
+    try {
+      if (!OPEN_ANSWERS.has(name)) await privacy.ready().catch((error) => { throw new ApiError(error.message, 503); });
+      return privacy.answer(await fn(...args));
+    } catch (error) {
+      // A refusal can quote a title or a file name.
+      throw error instanceof ApiError ? new ApiError(privacy.answer(error.message), error.code) : error;
+    } finally { requests--; }
   }]));
   const api = createApi({ token, handlers });
   const port = await api.listen();
@@ -564,6 +635,8 @@ async function signOut() {
     await partition.clearCache();
     await store.forgetPassword('mcmaster');
     await Promise.all([store.saveSignInBlocks({}), store.saveSignInPending({}), store.saveSignInBackoff({})]);
+    await privacy.forget();
+    hasCheckedFiles = false;
     for (const file of [COURSES_FILE, MANIFEST_FILE, CATALOG_FILE, TEXT_CACHE_DIR]) {
       await fs.promises.rm(userFile(file), { recursive: true, force: true });
     }
@@ -621,6 +694,21 @@ function registerIpc() {
     const error = await shell.openPath(rootFolder());
     if (error) throw new Error(error);
   });
+  handle('avenue:hidden', async () => {
+    const codes = new Map(cachedCourses().map((course) => [course.orgUnitId, course.code]));
+    const { documents, unchecked, ...rest } = await privacy.summary();
+    const named = (rows) => rows.map((row) => ({ ...row, course: codes.get(row.course) || '' })).sort((a, b) => a.course.localeCompare(b.course) || a.title.localeCompare(b.title));
+    return { ...rest, documents: named(documents), unchecked: named(unchecked) };
+  });
+  handle('avenue:reveal', (labels) => privacy.reveal([].concat(labels).map(String)));
+  handle('avenue:set-personal', async ({ value, on }) => { await privacy.setPersonal(String(value), on === true); pages.forget(); checkFiles(); });
+  handle('avenue:set-allowed', ({ id, on }) => privacy.setAllowed(String(id), on === true));
+  handle('avenue:open-original', async (id) => {
+    const file = await privacy.originalOf(String(id));
+    if (!file || !await avenue.safeFile(rootFolder(), file)) throw new Error('That file is no longer in the download folder.');
+    const error = await shell.openPath(file);
+    if (error) throw new Error(error);
+  });
   handle('avenue:connect', async (assistant) => {
     if (isTemporaryLocation(process.execPath)) throw new Error('Move Avenue Sync to your Applications folder and open it from there first.');
     const paths = connectionPaths();
@@ -643,6 +731,7 @@ app.whenReady().then(async () => {
     app.exit(1);
     return;
   }
+  privacy = createGuard();
   const previous = Date.parse(readManifest()?.lastSyncedAt);
   if (Number.isFinite(previous)) health = { at: previous, text: 'Last sync', error: '' };
   await createSessions();

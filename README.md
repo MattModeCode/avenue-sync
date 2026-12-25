@@ -71,6 +71,26 @@ Open **AI connections** and choose **Connect** beside Codex, Claude Code or Clau
 
 Course switches control default searches and syncs. Asking for a specific course or item can still retrieve it. A connected assistant can access course material, download files and turn on automatic sync. Only connect clients you trust.
 
+### Hidden from AI
+
+Personal details are taken out on your computer before an assistant gets anything through Avenue Sync. No AI model or outside service does the checking: it is a set of fixed rules plus the class lists of your own courses.
+
+| Hidden | What the assistant sees |
+| --- | --- |
+| Your name, student number, MacID and email | `[Alex]`, `[Alex's student number]`, … |
+| Names, student numbers, MacIDs and emails of other students | `[Student 12]`, `[Student number 3]`, … |
+| Phone numbers, home addresses, birth dates, SINs, health and payment card numbers | `[Phone 1]`, `[Address 1]`, … |
+| Passwords and passcodes, including those in meeting links | `[Password 1]` |
+
+- **It covers every answer.** Files, pages, grades, comments, announcements, the calendar, titles, file names, links and error messages all go through the same check. Searching for a classmate's name finds nothing. Class lists are refused.
+- **Your files never change.** When a file holds personal details, the assistant gets a text copy with labels in it. The original stays as it was.
+- **You can see what was hidden.** Open **Hidden from AI** for each document and the value behind every label. There you can also mark a value as not personal, or share a file as is. Assistants have no way to open this page.
+- **If it cannot check, it does not share.** Without the class lists, nothing is answered. A scanned submission is not located until you allow it.
+
+Instructors and teaching assistants stay visible in the courses they teach, and grades stay visible without a name. What counts as personal follows Ontario's [FIPPA](https://www.ontario.ca/laws/statute/90f31) and McMaster's [Data and Information Classification Policy](https://secretariat.mcmaster.ca/app/uploads/Data-and-Information-Classification-Policy.pdf).
+
+Know the limits. Text inside pictures and scans is not read. A nickname, or someone who is on no class list and has no label such as *Name:* beside them, can be missed. An assistant that can open files on your computer can still open your download folder directly, so do not give it that folder.
+
 ### Terminal
 
 Choose **Install** under **AI connections** to add the optional `avenue` command. Open a new terminal and run `avenue help`. Use an ID returned by `find` in place of the sample below.
@@ -94,10 +114,10 @@ Title searches use a 15-minute cache. Add `--fresh` for a new lookup or `--json`
 ## Files and privacy
 
 - The desktop app holds your McMaster session and saves the password using operating-system encryption. The command connects over loopback with a per-launch token. Other programs running under your OS account may access local data.
-- Course files, the course index and extracted text stay on your computer. Material returned to a connected assistant may be sent to its provider. Keep private paths, course content and logs out of public issues.
+- Course files, the course index and extracted text stay on your computer. Material returned to a connected assistant may be sent to its provider, with [personal details hidden](#hidden-from-ai). Class lists and the record of what was hidden are encrypted by the operating system. Keep private paths, course content and logs out of public issues.
 - Everything is read-only on Avenue. The app refuses addresses that start a quiz attempt, submit a form, launch an outside tool or sign you out. Opening a page or file can still count as a visit, and a feedback page is marked as read, as in a browser.
 - Sync preserves existing files. It reuses matching contents and saves different versions under numbered names. Missing items can download again. After upgrading from v1.0.0, **Sync now** fetches older items once to verify them before local text search. Reading a single item verifies just that item.
-- **Account → Sign out and forget account** clears the saved sign-in, index, text cache and sync preferences. Downloaded files and assistant registrations remain.
+- **Account → Sign out and forget account** clears the saved sign-in, index, text cache, class lists, the record of what was hidden and sync preferences. Downloaded files and assistant registrations remain.
 
 ## Build from source
 

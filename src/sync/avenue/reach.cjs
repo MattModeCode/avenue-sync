@@ -15,6 +15,7 @@ const REFUSED = [
   [/soaptoken|\/d2l\/lp\/auth|\/oauth|\/d2l\/auth\/|xsrf|\/ipsis\//, 'it hands out sign-in tokens'],
   [/\/lti\b|\/lti\/|\/ltilaunch|\/remoteplugins?\/|\/openlti/, 'it launches an outside tool'],
   [/quiz_start|quiz_attempt|\/attempt\/|\/attempts?\/(new|start|create)/, 'it could start an attempt'],
+  [/\/classlist\b|\/lms\/(email|addressbook)\/|\/lp\/[\d.]+\/users\/(?!whoami)|\/enrollments\/(orgunits|users)\/|\/userprofile|\/profile\/(?!myprofile)/, 'it lists other students, and that is not shared with assistants'],
   [/[/_-](delete|remove|impersonat)|[/_-](un)?enroll?\b|\/selfregistration/, 'it changes something'],
 ];
 const REFUSED_QUERY = [
@@ -57,4 +58,7 @@ function checkAddress(value) {
   return new URL(text, ORIGIN).href;
 }
 
-module.exports = { ORIGIN, refusal, checkAddress };
+// The course an address belongs to, or ''.
+const courseOf = (address) => /[?&]ou=(\d+)|\/content\/enforced\/(\d+)|\/(\d{4,})(?:\/|$)/.exec(address)?.slice(1).find(Boolean) || '';
+
+module.exports = { ORIGIN, refusal, checkAddress, courseOf };

@@ -13,6 +13,7 @@
   <nav aria-label="Workspace">
     <button data-page="overview" aria-current="page"><span data-icon="grid"></span>Overview</button>
     <button data-page="connections"><span data-icon="plug"></span>AI connections</button>
+    <button data-page="privacy"><span data-icon="shield"></span>Hidden from AI</button>
     <button data-page="activity"><span data-icon="history"></span>Activity</button>
     <button data-page="settings"><span data-icon="sliders"></span>Sync settings</button>
   </nav>
@@ -61,7 +62,17 @@
     <details class="panel"><summary>Other MCP clients</summary>
       <p>Merge the Avenue entry into your client's stdio configuration. Keep your other servers.</p><pre id="config"></pre><button id="copyConfig">Copy configuration</button>
     </details>
-    <p>Connected assistants can also change automatic sync. Material you request may be sent to your assistant’s provider.</p>
+    <p>Connected assistants can also change automatic sync. Material you request may be sent to your assistant’s provider, with <button data-page="privacy" class="link">personal details hidden</button>.</p>
+  </section>
+  <section id="privacy" hidden>
+    <p>Names, student numbers, contact details and passwords are replaced with labels before an assistant gets anything through Avenue Sync. Your files are never changed. Only this window shows what a label stands for.</p>
+    <p id="checked" role="status"></p>
+    <p class="warn" id="unlisted" hidden></p>
+    <h2>What was hidden</h2>
+    <ul class="panel" id="documents"></ul>
+    <div id="uncheckedPart" hidden><h2>Could not be checked</h2><p>These have no readable text, so assistants are not told where they are unless you share them.</p><ul class="panel" id="unchecked"></ul></div>
+    <div id="notPersonalPart" hidden><h2>Not personal</h2><p>You chose to let assistants see these.</p><ul class="panel" id="notPersonal"></ul></div>
+    <p>This covers what goes through Avenue Sync. An assistant with access to files on this computer can still open your download folder directly, so do not give it that folder. Text inside pictures and scans is not checked.</p>
   </section>
   <section id="activity" hidden>
     <p>Recent sign-ins and file transfers since you opened Avenue Sync.</p>
@@ -93,7 +104,7 @@
     <p id="detail" role="status"></p>
     <p>Avenue Sync stores your password using this computer’s encryption service. Approve Microsoft sign-in requests on your phone.</p>
     <button id="signOut" hidden>Sign out and forget account</button>
-    <dialog id="confirm"><h2>Forget this account?</h2><p>This clears the saved sign-in, course index, cached text and sync preferences. Your downloaded files stay on disk.</p><form method="dialog" class="tools"><button>Cancel</button><button value="forget" class="primary">Sign out</button></form></dialog>
+    <dialog id="confirm"><h2>Forget this account?</h2><p>This clears the saved sign-in, course index, cached text, the record of what was hidden from AI and sync preferences. Your downloaded files stay on disk.</p><form method="dialog" class="tools"><button>Cancel</button><button value="forget" class="primary">Sign out</button></form></dialog>
   </section>
 </main>
 <div id="message" role="status" hidden></div>

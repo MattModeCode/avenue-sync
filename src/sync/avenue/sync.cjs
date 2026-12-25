@@ -197,7 +197,8 @@ function resolveCourse(courses, wanted) {
   const partial = courses.filter((c) => `${c.code} ${c.name}`.toLowerCase().includes(text));
   if (partial.length === 1) return partial[0];
   if (partial.length > 1) throw new Error(`"${wanted}" matches ${partial.map((c) => c.code).join(', ')}. Be more specific.`);
-  throw new Error(`No course matches "${wanted}". Known: ${courses.map((c) => c.code).join(', ') || 'none yet'}.`);
+  // The name asked for is not repeated: a label in its place would confirm that a person is on a class list.
+  throw new Error(`No course matches that name. Known: ${courses.map((c) => c.code).join(', ') || 'none yet'}.`);
 }
 
 // Topics whose title, kind or module path contain every word, case-insensitive.
@@ -228,7 +229,8 @@ async function courseCatalog({ fetchFn, course, catalog = null, ensure = async (
 }
 
 // What a course holds on Avenue, so a person or an agent can choose before anything is downloaded.
-async function findTopics({ course, words = [], manifestFile, ...rest }) {
+// `clean` hides personal details in a record first, so searching for a classmate cannot confirm that they are there.
+async function findTopics({ course, words = [], manifestFile, clean = (record) => record, ...rest }) {
   const manifest = await loadManifest(manifestFile);
   const entry = await courseCatalog({ course, ...rest });
   return {
@@ -236,7 +238,7 @@ async function findTopics({ course, words = [], manifestFile, ...rest }) {
     total: entry.records.length,
     skipped: entry.skipped,
     gaps: entry.gaps,
-    topics: catalogs.matchRecords(entry.records, words).map((record) => ({
+    topics: catalogs.matchRecords(entry.records.map(clean), words).map((record) => ({
       id: record.id, course: course.code, kind: record.kind, title: record.title, module: record.module, revision: record.revision,
       downloaded: manifest.entries[record.id]?.status === 'ok',
     })),
@@ -274,6 +276,15 @@ async function askEach(courses, ask) {
 async function courseGrades({ fetchFn, course }) {
   const book = await newCrawler(fetchFn, core.DEFAULT_SETTINGS).readGrades(course);
   return { rows: book?.rows || [], final: book?.final?.DisplayedGrade || '', closed: !book };
+}
+// Everyone in a course, for hiding their names from assistants. A course may keep its list closed.
+async function classList({ fetchFn, courseId }) {
+  const response = await fetchFn(`${AVENUE_ORIGIN}/d2l/api/le/1.99/${courseId}/classlist/`);
+  if ([403, 404].includes(response.status)) return { closed: true };
+  if (!response.ok) throw new Error(`Avenue answered ${response.status} for a class list.`);
+  const rows = JSON.parse(await response.text());
+  if (!Array.isArray(rows)) throw new Error('Avenue sent a class list in an unknown form.');
+  return { people: rows.map((row) => [row.Identifier, row.FirstName, row.LastName, row.DisplayName, row.Username, row.ClasslistRoleDisplayName].map((value) => String(value ?? ''))) };
 }
 const courseEvents = ({ fetchFn, course }) => newCrawler(fetchFn, core.DEFAULT_SETTINGS).readEvents(course);
 
@@ -420,4 +431,4 @@ function summarize(result) {
   return `Avenue sync: ${parts.join(', ')} across ${result.courses} course${result.courses === 1 ? '' : 's'}.${tail}`;
 }
 
-module.exports = { AVENUE_ORIGIN, listCourses, resolveCourse, matchTopics, findTopics, courseCatalog, courseDeadlines, courseGrades, courseEvents, askEach, runAvenueSync, summarize, resolveTarget, safeFile, loadManifest, saveLoose };
+module.exports = { AVENUE_ORIGIN, listCourses, resolveCourse, matchTopics, findTopics, courseCatalog, courseDeadlines, courseGrades, courseEvents, classList, askEach, runAvenueSync, summarize, resolveTarget, safeFile, loadManifest, saveLoose };
