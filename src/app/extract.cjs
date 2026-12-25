@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const tool = require('fippa-redact');
+const { version: READER } = require('fippa-redact/package.json');
 
 const HTML = new Set(['.html', '.htm']);
 const MAX_BYTES = 200 * 1024 * 1024;
@@ -62,7 +63,10 @@ async function extract(file) {
 }
 
 // `cacheDirectory` is created on demand. getKey() gives the 32 bytes the cache is encrypted with; without it nothing is kept.
-function createTextStore(cacheDirectory, getKey) {
+function createTextStore(directory, getKey, reader = READER) {
+  // A newer reader finds more in the same file, so nothing that an older one read is used again.
+  const cacheDirectory = path.join(directory, reader);
+  void fsp.readdir(directory).then((names) => Promise.all(names.filter((name) => name !== reader).map((name) => fsp.rm(path.join(directory, name), { recursive: true, force: true })))).catch(() => {});
   const inflight = new Map();
   const seal = (key, value) => {
     const nonce = crypto.randomBytes(12);
