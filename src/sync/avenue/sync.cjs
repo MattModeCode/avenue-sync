@@ -317,6 +317,7 @@ async function runAvenueSync(deps) {
   const found = new Set();
   let unchanged = 0;
   let failed = 0;
+  let refused = 0;
   const unread = new Set(); // courses with a part Avenue could not answer for, so an id not found there may still exist
   for (const course of courses) {
     let outcome;
@@ -402,9 +403,15 @@ async function runAvenueSync(deps) {
       }
     } catch (error) {
       if (error.expired) { expired = error; return; }
-      failed += 1;
       manifest = core.recordResult(manifest, topic, planned, 'failed', { error: error.message });
-      log(`Avenue: ${topic.title} failed: ${error.message}`, 'error');
+      // An instructor can list a file and keep it closed. That is no fault of the pass, unless the file was asked for.
+      if (!only && /failed with 403$/.test(error.message)) {
+        refused += 1;
+        log(`Avenue: ${topic.title} is not open to your account. The next pass asks again.`);
+      } else {
+        failed += 1;
+        log(`Avenue: ${topic.title} failed: ${error.message}`, 'error');
+      }
     }
     done += 1;
     setProgress({ phase: 'downloading', done, total: work.length });
@@ -420,7 +427,7 @@ async function runAvenueSync(deps) {
   const isUnread = (id) => unread.has(id.split('/')[0]);
   const missing = absent.filter((id) => !isUnread(id));
   const unknown = absent.filter(isUnread);
-  return { courses: courses.length, downloaded, adopted, unchanged, failed, skipped: core.countSkips(skips), saved: [...saved, ...have], have: have.length, missing, unknown, finishedAt };
+  return { courses: courses.length, downloaded, adopted, unchanged, failed, skipped: core.countSkips(skips) + refused, saved: [...saved, ...have], have: have.length, missing, unknown, finishedAt };
 }
 
 function summarize(result) {
