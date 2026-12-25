@@ -6,7 +6,7 @@
 const crypto = require('node:crypto');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
-const { redact, buildPeople, keyOf, OWN_NUMBER, RULES } = require('./redact.cjs');
+const { redact, buildPeople, keyOf, OWN_NUMBER } = require('./redact.cjs');
 const extractor = require('./extract.cjs');
 const { courseOf } = require('../sync/avenue/reach.cjs');
 
@@ -259,7 +259,7 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
         await new Promise(setImmediate); // the app also answers assistants and draws its window
       }
       record.unchecked = unchecked;
-      record.checked = { at: now(), files: readable.length, skipped, rules: RULES };
+      record.checked = { at: now(), files: readable.length, skipped };
       save();
       return record.checked;
     })().finally(() => { checking = null; });

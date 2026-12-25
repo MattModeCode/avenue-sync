@@ -42,9 +42,11 @@ function hide(text, options = {}) {
 }
 
 test('a classmate is hidden however the name is written, and then by first or last name alone', () => {
-  for (const name of ['Quillon Zarnecki', 'Zarnecki, Quillon', 'QUILLON ZARNECKI', 'Quillon J. Zarnecki', 'Zarnecki_Quillon', 'Zarnecki | Quillon', 'Quillon\nZarnecki', 'QuillonZarnecki']) {
+  for (const name of ['Quillon Zarnecki', 'Zarnecki, Quillon', 'QUILLON ZARNECKI', 'Quillon J. Zarnecki', 'Zarnecki_Quillon', 'Zarnecki | Quillon', 'Quillon\nZarnecki', 'QuillonZarnecki', `Zarnecki${' '.repeat(20)}Quillon`, 'Quillon (Zarnecki']) {
     assert.equal(hide(`by ${name}.`), 'by [Student 1].', name);
   }
+  assert.doesNotMatch(hide('Marigold (Goldie) Fenwick-Osei; Q (Quillon) Zarnecki; Quillon James Zarnecki'), /Goldie|Fenwick|Osei|Quillon|James|Zarnecki/);
+  assert.equal(hide('Will, Marigold, Power'), 'Will, Marigold, Power');
   assert.equal(hide("Quillon Zarnecki wrote it. Quillon's part is short, says Zarnecki."), "[Student 1] wrote it. [Student 1]'s part is short, says [Student 1].");
   assert.equal(hide('Marigold Fenwick-Osei, Marigold Fenwick; M. Osei'), '[Student 1], [Student 1]; M. [Student 1]');
   assert.equal(hide('Elodie Branza, Élodie Brânză'.normalize('NFD')), '[Student 1], [Student 1]');
@@ -92,6 +94,19 @@ test('passwords, ID numbers, birth dates and addresses are hidden beside their l
 test('a name beside a label is hidden when no class list has it', () => {
   assert.equal(hide('Submitted by: Orla Finnegan and Bram Achterberg\nName: ____'), 'Submitted by: [Person 1] and [Person 2]\nName: ____');
   assert.equal(hide('Author: Isaac Newton'), 'Author: Isaac Newton');
+});
+
+test('a table of classmates hides the people in it who are on no class list', () => {
+  const rows = ['Quillon Zarnecki', 'Marigold Fenwick-Osei', 'Will Power', 'Élodie Brânză', 'Alex Rivers', 'Quillon Theo Zarnecki'].map((name, i) => `${name}  T0${i} ${i + 10} 9:30 Gym`);
+  const out = hide(['Name  Section Seat Time Room', ...rows, 'Orla Finnegan  T07 88 9:30 Gym', 'Achterberg, Bram  T07 89 9:30 Hall', 'Bring a pencil and your card.', 'Doors open at 9:00 sharp'].join('\n'));
+  assert.doesNotMatch(out, /Orla|Finnegan|Achterberg|Bram|Theo/);
+  assert.match(out, /^Name  Section Seat Time Room\n/);
+  assert.match(out, /\[Person 1\]  T07 88 9:30 Gym\n\[Person 2\]  T07 89 9:30 Hall\nBring a pencil and your card\.\nDoors open at 9:00 sharp$/);
+  // Middle names that no list has are common too, and must not be mistaken for the start of the usual ending.
+  const middle = [...rows, ...rows.map((row, i) => row.replace(/^(\S+ \S+)/, i % 2 ? '$1 Theodora' : '$1-Theodora')), 'Orla Maeve Finnegan  T07 88 9:30 Gym'];
+  assert.doesNotMatch(hide(middle.join('\n')), /Theodora|Orla|Maeve|Finnegan/);
+  const withIds = ['zarneckq', 'fenwim22', 'powerw', 'branzae', 'riversa1'].map((id, i) => `${DEMO[[1, 2, 3, 4, 0][i]][3]} ${id} C0${i} Lab-2`);
+  assert.equal(hide([...withIds, 'Orla Finnegan finnego C07 Lab-2', 'Bram Achterberg achterb@mcmaster.ca C07 Lab-2'].join('\n')).split('\n').slice(-2).join('|'), '[Person 1] [MacID 5] C07 Lab-2|[Person 2] [Email 1] C07 Lab-2');
 });
 
 test('people in data from Avenue are hidden by field', () => {

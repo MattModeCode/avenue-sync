@@ -5,12 +5,12 @@
 // information and McMaster's Data and Information Classification Policy. Pure, so each rule is unit-tested.
 
 const OWN_NUMBER = 'student number';
-// Bumped when a rule changes, so files checked under the old rules are checked again.
-const RULES = 1;
 
 const WORD = /[\p{L}\p{M}]+(?:['’](?!s\b)[\p{L}\p{M}]+)*/gu;
-// What may stand between the words of one name: "Smith, John", "John_Smith", "Smith | John", "John A. Smith".
-const GAP = /^[\s,_|.\-‐-―]{1,6}$/u;
+// What may stand between the words of one name: "Smith, John", "John_Smith", "Smith | John", "John (Jack) Smith", or the
+// width of a table column.
+const GAP = /^[\s,_|.()"“”\-‐-―]{1,60}$/u;
+const ASIDE = /^[ \t()"“”]{1,4}$/;
 const STAFF_ROLE = /instructor|professor|teaching|\bta\b|developer|coordinator|faculty|staff|librarian|admin/i;
 const PERSONAL_MAIL = /@(?:gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|icloud|me|mac|proton|protonmail|qq|163|rogers|bell|sympatico|cogeco)\.(?:com|ca|me|net|cn)$/i;
 // Also ordinary words, so alone they are not taken for a person named earlier in the document.
@@ -101,6 +101,13 @@ const FIELD_TYPE = (field) => (/Email/.test(field) ? 'Email' : /^User[nN]ame$|Un
 const MACID_LABEL = /(?:\bmac[ _-]?id\b[ \t]*(?:is|[:#=|])?[ \t]*|[?&](?:user(?:_?name|_?id)?|who|login|author|owner|student)=|\/~)([a-z][a-z0-9]{2,15})\b/gi;
 const LABEL = /\[(?:Student|Person|Student number|MacID|Email|Phone|ID number|Birth date|Address|Password) \d+\]/g;
 
+// A table of people also lists some who are on no class list, such as those who left the course. A row that ends the way
+// the rows of known people do ("… T04 12 9:30 Gym") is a person too.
+// shortcut: needs one row per line, so a spreadsheet read out cell by cell gets no help; upgrade if one shows up.
+const ROSTER_ROWS = 5;
+const MAX_ROW_NAME = 90;
+const endingOf = (text) => text.trimEnd().replace(/\p{L}+|\d+|\s+|[^\p{L}\d\s]/gu, (part) => (/\p{L}/u.test(part) ? '\\p{L}+' : /\d/.test(part) ? '\\d+' : /\s/.test(part) ? '\\s+' : `\\u{${part.codePointAt(0).toString(16)}}`));
+
 // labelFor(type, value) gives the label for a value, or null for one the student marked as not personal.
 // Returns the new text and how often each label was used.
 function redact(text, { people, labelFor, ownNumber = '', course = '', isStudentWork = false }) {
@@ -109,28 +116,29 @@ function redact(text, { people, labelFor, ownNumber = '', course = '', isStudent
   const taken = new Uint8Array(source.length);
   const isFree = (start, end) => { for (let i = start; i < end; i += 1) if (taken[i]) return false; return true; };
   const keep = (start, end) => taken.fill(1, start, end);
-  const hide = (start, end, type, value) => {
+  const hide = (start, end, type, value, person = null) => {
     if (end <= start || !isFree(start, end)) return;
     keep(start, end);
     const label = labelFor(type, value);
-    if (label) spans.push({ start, end, label });
+    if (label) spans.push({ start, end, label, person });
   };
-  const hidePerson = (start, end, person) => hide(start, end, person === people.own ? 'You' : 'Student', person === people.own ? 'name' : person.name);
-  const hideUser = (start, end, person) => (person === people.own ? hide(start, end, 'You', 'MacID') : hide(start, end, 'MacID', person.user));
+  const hidePerson = (start, end, person) => hide(start, end, person === people.own ? 'You' : 'Student', person === people.own ? 'name' : person.name, person);
+  const hideUser = (start, end, person) => hide(start, end, person === people.own ? 'You' : 'MacID', person === people.own ? 'MacID' : person.user, person);
   const hideNumber = (start, end) => { const value = digits(source.slice(start, end)); if (value === ownNumber) hide(start, end, 'You', OWN_NUMBER); else hide(start, end, 'Student number', value); };
 
   for (const match of source.matchAll(LABEL)) keep(match.index, match.index + match[0].length);
   if (people.called) for (const own of ['', "'s MacID", "'s email", `'s ${OWN_NUMBER}`].map((rest) => `[${people.called}${rest}]`)) for (let at = source.indexOf(own); at !== -1; at = source.indexOf(own, at + 1)) keep(at, at + own.length);
 
+  const strangers = new Set(); // where an email of someone unknown stands, left alone unless a table shows it is a student's
   for (const match of source.matchAll(EMAIL)) {
     const [address] = match;
     const end = match.index + address.length;
     const [local] = address.toLowerCase().split('@');
     const person = people.users.get(local) || people.names.get(partsOf(local.replace(/[._]/g, ' ')).join(' '))?.[0];
     if (person && isStaff(person, course)) keep(match.index, end);
-    else if (person && person === people.own) hide(match.index, end, 'You', 'email');
-    else if (person || PERSONAL_MAIL.test(address) || (isStudentWork && /mcmaster\.ca$/i.test(address))) hide(match.index, end, 'Email', address.toLowerCase());
-    else keep(match.index, end);
+    else if (person) hide(match.index, end, person === people.own ? 'You' : 'Email', person === people.own ? 'email' : address.toLowerCase(), person);
+    else if (PERSONAL_MAIL.test(address) || (isStudentWork && /mcmaster\.ca$/i.test(address))) hide(match.index, end, 'Email', address.toLowerCase());
+    else { keep(match.index, end); strangers.add(match.index); }
   }
   for (const [pattern, type, test] of LABELLED) {
     for (const match of source.matchAll(pattern)) {
@@ -150,19 +158,27 @@ function redact(text, { people, labelFor, ownNumber = '', course = '', isStudent
   // Full names. The longest match wins, and a staff name uses up its words so no classmate is seen inside it.
   const words = [...source.matchAll(WORD)].map((match) => ({ key: keyOf(match[0]), start: match.index, end: match.index + match[0].length, isLower: /^\p{Ll}/u.test(match[0]) }));
   const named = new Set();
-  for (let i = 0; i < words.length; i += 1) {
-    const most = people.longest.get(words[i].key);
-    if (!most) continue;
+  const between = (j) => source.slice(words[j - 1].end, words[j].start);
+  // The longest name that starts at word i, or null. `skip` is one word to pass over.
+  const nameAt = (i, skip) => {
+    const most = people.longest.get(words[i].key) || 0;
     let best = null;
     let form = '';
     for (let j = i, count = 0; j < words.length && count < most; j += 1) {
-      if (j > i && !GAP.test(source.slice(words[j - 1].end, words[j].start))) break;
-      if (words[j].key.length === 1) continue; // a middle initial
+      if (j > i && !GAP.test(between(j))) break;
+      if (j === skip || words[j].key.length === 1) continue; // a middle initial
       form = count ? `${form} ${words[j].key}` : words[j].key;
       count += 1;
       const found = people.names.get(form);
       if (found) best = { found, last: j };
     }
+    return best;
+  };
+  for (let i = 0; i < words.length; i += 1) {
+    if (!people.longest.has(words[i].key)) continue;
+    let best = nameAt(i);
+    // A nickname or middle name that the class list does not have: "John (Jack) Smith", "John Paul Smith".
+    if (!best && i + 2 < words.length && !words[i + 1].isLower && ASIDE.test(between(i + 1)) && ASIDE.test(between(i + 2))) best = nameAt(i, i + 1);
     if (!best) continue;
     const { found, last } = best;
     // "will power" is not Will Power, but classmates do write names in lower case.
@@ -187,6 +203,37 @@ function redact(text, { people, labelFor, ownNumber = '', course = '', isStudent
     if (isStaff(person, course)) continue;
     // Many MacIDs are also words, so letters alone count only beside a label, for the student, or for someone named here.
     if (isLabelled || (person === people.own && match[0].length > 3) || (named.has(person) && !inAddress(match.index)) || (/\d/.test(match[0]) && match[0].length > 4)) hideUser(match.index, match.index + match[0].length, person);
+  }
+
+  if (named.size >= ROSTER_ROWS) {
+    const known = spans.filter((span) => span.person).sort((a, b) => a.start - b.start);
+    const rows = [];
+    let next = 0;
+    for (const { 0: line, index: start } of source.matchAll(/[^\n]+/g)) {
+      const row = { line, start, person: null, ending: '' };
+      for (; next < known.length && known[next].start < start + line.length; next += 1) { row.person = known[next].person; row.ending = line.slice(Math.max(0, known[next].end - start)); }
+      rows.push(row);
+    }
+    const endings = new Map();
+    for (const { person, ending } of rows) if (person && ending.length < MAX_ROW_NAME && /\d/.test(ending)) endings.set(endingOf(ending), (endings.get(endingOf(ending)) || 0) + 1);
+    // The commonest ending first: a rarer one can begin with a middle name that no class list has.
+    const usual = [...endings].filter(([, count]) => count >= ROSTER_ROWS).sort((a, b) => b[1] - a[1]).map(([ending]) => new RegExp(`${ending}\\s*$`, 'u'));
+    for (const { line, start, person } of usual.length ? rows : []) {
+      if (line.length > MAX_ROW_NAME * 2) continue;
+      const length = usual.find((ending) => ending.test(line))?.exec(line).index;
+      if (!length || length > MAX_ROW_NAME) continue;
+      const pieces = [...line.slice(0, length).matchAll(/[^\s,|()]*@[^\s,|()]+|[^\s,|()-]+/g)].map((match) => ({ text: match[0], start: start + match.index, end: start + match.index + match[0].length }));
+      let name = null;
+      const hideName = () => { if (name) { if (person) hidePerson(name.start, name.end, person); else hide(name.start, name.end, 'Person', source.slice(name.start, name.end)); } name = null; };
+      for (const piece of pieces) {
+        const isLast = piece === pieces.at(-1);
+        if (strangers.has(piece.start)) { taken.fill(0, piece.start, piece.end); hideName(); hide(piece.start, piece.end, 'Email', piece.text.toLowerCase()); }
+        else if (!isFree(piece.start, piece.end) || !/\p{L}/u.test(piece.text)) hideName();
+        else if (isLast && pieces.length > 1 && /^[a-z][a-z0-9]{2,15}$/.test(piece.text)) { hideName(); hide(piece.start, piece.end, 'MacID', piece.text); }
+        else name = { start: name?.start ?? piece.start, end: piece.end };
+      }
+      hideName();
+    }
   }
 
   for (const match of source.matchAll(NAME_LABEL)) {
@@ -218,4 +265,4 @@ function redact(text, { people, labelFor, ownNumber = '', course = '', isStudent
   return { text: out + source.slice(at), found };
 }
 
-module.exports = { redact, buildPeople, keyOf, OWN_NUMBER, RULES };
+module.exports = { redact, buildPeople, keyOf, OWN_NUMBER };
