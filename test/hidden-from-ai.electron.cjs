@@ -262,7 +262,7 @@ app.whenReady().then(async () => {
   shell.openPath = async (file) => { opened.push([path.basename(file), sum(file)]); return ''; };
   const press = async (label) => {
     let shownBox = null;
-    dialog.showMessageBox = async (options) => { shownBox = options; return { response: options.buttons.indexOf(label) }; };
+    dialog.showMessageBox = async (parent, options) => { assert.ok(parent instanceof BrowserWindow, 'without a window behind it, the question stops the app'); shownBox = options; return { response: options.buttons.indexOf(label) }; };
     app.emit('open-file', { preventDefault: () => {} }, path.join(root, target));
     await until(async () => shownBox, 'nobody was asked');
     await later(300);

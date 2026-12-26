@@ -432,7 +432,7 @@ async function handleRpc(message) {
   if (method === 'initialize') {
     if (typeof params.protocolVersion !== 'string') throw rpcError(-32602, 'Expected protocolVersion');
     const protocolVersion = PROTOCOLS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOLS.at(-1);
-    return { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'avenue-sync', version: '1.4.0' }, instructions: INSTRUCTIONS };
+    return { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'avenue-sync', version: '1.4.1' }, instructions: INSTRUCTIONS };
   }
   if (method === 'ping') return {};
   if (method === 'tools/list') return { tools: toolList() };
