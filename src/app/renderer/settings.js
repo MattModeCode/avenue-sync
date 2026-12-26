@@ -7,6 +7,7 @@ const paths = {
   grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   plug:'M9 3v5m6-5v5M5 8h14M7 8v4a5 5 0 0 0 10 0V8m-5 9v4',
   shield:'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4',
+  lock:'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4m-4 4v2',
   history:'M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v6l3 2',
   sliders:'M3 6h3m4 0h11M3 12h11m4 0h3M3 18h3m4 0h11M6 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M14 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
   sun:'M7.5 12a4.5 4.5 0 1 0 9 0 4.5 4.5 0 1 0-9 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4',
@@ -241,9 +242,9 @@ const button = (text, work, name) => {
 };
 const change = async (work) => { await work(); await hiddenFromAi(); };
 // Hidden values are asked for only when the person opens a document and presses Show.
-function documentRow({ id, title, course, isFile, items }, isShared) {
+function documentRow({ id, title, course, isFile, isLocked, items }, isShared) {
   const row = el('details',{ className:'document', open:openDocuments.has(id) },el('summary',{},el('b',{},title),
-    el('small',{},[course,isShared ? 'Shared as is' : plural(items.reduce((n,item) => n+item.count,0),'detail')+' hidden'].filter(Boolean).join(' · '))));
+    el('small',{},[course,isShared ? 'Shared as is' : plural(items.reduce((n,item) => n+item.count,0),'detail')+' hidden',isLocked && 'Locked'].filter(Boolean).join(' · '))));
   const fill = () => {
     if (!row.open || row.querySelector('ul')) return;
     const values = items.map(() => el('span',{ className:'value' },'••••••'));
@@ -253,6 +254,7 @@ function documentRow({ id, title, course, isFile, items }, isShared) {
       show.remove();
     });
     const tools = el('div',{ className:'tools' },show);
+    if (isLocked) tools.append(button('Unlock',() => change(() => api.unlockFile(id)),'Unlock '+title));
     if (isFile) tools.append(button('Open original',() => api.openOriginal(id)),
       button(isShared ? 'Hide details again' : 'Share as is',() => change(() => api.setAllowed(id,!isShared))));
     row.append(tools,el('ul',{},...items.map(({ label, count },i) => el('li',{ className:'hiddenItem' },el('code',{},label),values[i],
@@ -262,23 +264,37 @@ function documentRow({ id, title, course, isFile, items }, isShared) {
   fill();
   return el('li',{},row);
 }
+function renderLocking({ isOn, files, progress, isCodeSeen }, checked) {
+  $('lockState').textContent = progress ? 'Locking '+progress.done.toLocaleString('en-CA')+' of '+progress.total.toLocaleString('en-CA') : isOn ? plural(files,'file')+' locked' : 'Not locked';
+  $('lockHint').textContent = isOn ? 'Double-click a locked file to read it. AI assistants find only a redacted copy beside it. New downloads are checked and locked before they reach your folder.' :
+    (checked?.toLock ? plural(checked.toLock,'file')+(checked.toLock === 1 ? ' has' : ' have')+' personal details or could not be checked. ' : '')+'Locking scrambles these files where they are, so an assistant that can open your download folder cannot read them. You still can.';
+  $('lockFiles').textContent = isOn ? 'Unlock everything' : 'Lock files';
+  $('lockFiles').dataset.on = String(isOn);
+  $('codeRow').hidden = !isOn;
+  $('codeHint').textContent = 'Keep it somewhere other than this computer. It opens your files if this computer is lost or erased.'+(isCodeSeen ? '' : ' You have not looked at it yet.');
+}
 async function hiddenFromAi() {
   const state = await api.hidden();
-  const { checked, checking, documents, unchecked, notPersonal, allowedFiles, unavailable } = state;
+  const { checked, checking, documents, unchecked, notPersonal, allowedFiles, unavailable, locking } = state;
+  renderLocking(locking,checked);
   $('checked').textContent = checking ? 'Checking your files: '+checking.done.toLocaleString('en-CA')+' of '+checking.total.toLocaleString('en-CA') :
     checked ? plural(checked.files,'file')+' checked'+(checked.skipped ? ', and '+plural(checked.skipped,'file')+' without readable text.' : '.') :
       'Your files are checked after you sign in.';
   $('unlisted').hidden = !unavailable.length;
   $('unlisted').textContent = 'No class list for '+unavailable.join(', ')+'. Names there are found by the words themselves, so look out for ones that were missed.';
-  const key = JSON.stringify([documents,unchecked,notPersonal,allowedFiles]);
+  const key = JSON.stringify([documents,unchecked,notPersonal,allowedFiles,locking.unlocked]);
   if (previousHidden === key) return;
   previousHidden = key;
   const isShared = (id) => allowedFiles.includes(id);
   $('documents').replaceChildren(...documents.map((one) => documentRow(one,isShared(one.id))));
   if (!documents.length) $('documents').append(el('li',{ className:'empty' },'Nothing has been hidden yet.'));
   $('uncheckedPart').hidden = !unchecked.length;
-  $('unchecked').replaceChildren(...unchecked.map(({ id, title, course }) => el('li',{ className:'row' },
-    el('div',{ className:'grow' },el('b',{},title),el('small',{},course+(isShared(id) ? ' · Shared' : ''))),
+  $('unlockedPart').hidden = !locking.unlocked.length;
+  $('unlocked').replaceChildren(...locking.unlocked.map(({ file, name }) => el('li',{ className:'row' },
+    el('b',{ className:'grow' },name),button('Lock again',() => change(() => api.lockAgain(file)),'Lock '+name+' again'))));
+  $('unchecked').replaceChildren(...unchecked.map(({ id, title, course, isLocked }) => el('li',{ className:'row' },
+    el('div',{ className:'grow' },el('b',{},title),el('small',{},[course,isShared(id) && 'Shared',isLocked && 'Locked'].filter(Boolean).join(' · '))),
+    ...(isLocked ? [button('Unlock',() => change(() => api.unlockFile(id)),'Unlock '+title)] : []),
     button('Open original',() => api.openOriginal(id),'Open '+title),
     button(isShared(id) ? 'Stop sharing' : 'Share',() => change(() => api.setAllowed(id,!isShared(id))),(isShared(id) ? 'Stop sharing ' : 'Share ')+title))));
   $('notPersonalPart').hidden = !notPersonal.length;
@@ -372,6 +388,23 @@ for (const [id, folders] of [['redactFiles',false],['redactFolder',true]]) $(id)
   $('othersPart').hidden = !done.hidden;
   $('showOthers').hidden = false;
 },currentTarget);
+$('lockFiles').onclick = ({ currentTarget }) => run(async () => {
+  const isOn = currentTarget.dataset.on === 'true';
+  const done = await api.lockFiles(!isOn);
+  if (done) toast(plural(done.done,'file')+' unlocked'+(done.failed ? ', and '+done.failed+' could not be. See Activity.' : '.'));
+  await hiddenFromAi();
+},currentTarget);
+$('showCode').onclick = ({ currentTarget }) => run(async () => {
+  const isShown = !$('codes').hidden;
+  $('codes').textContent = isShown ? '' : (await api.recoveryCodes()).join('\n');
+  $('codes').hidden = isShown;
+  $('showCode').textContent = isShown ? 'Show' : 'Hide';
+  await hiddenFromAi();
+},currentTarget);
+$('codeForm').onsubmit = (event) => {
+  event.preventDefault();
+  run(async () => { await api.enterCode($('code').value); $('codeForm').reset(); toast('Added. Files locked with that code open here now.'); });
+};
 $('showOthers').onclick = ({ currentTarget }) => run(async () => {
   const documents = await api.redactedValues();
   $('others').replaceChildren(...documents.map(({ copy, labels:found }) => el('li',{},el('details',{ className:'document' },el('summary',{},el('b',{},copy),el('small',{},plural(found.length,'detail')+' hidden')),

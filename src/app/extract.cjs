@@ -63,7 +63,8 @@ async function extract(file) {
 }
 
 // `cacheDirectory` is created on demand. getKey() gives the 32 bytes the cache is encrypted with; without it nothing is kept.
-function createTextStore(directory, getKey, reader = READER) {
+// `files` finds and opens a file that may be locked.
+function createTextStore(directory, getKey, reader = READER, files = { where: async (file) => file, withPlain: (file, work) => work(file) }) {
   // A newer reader finds more in the same file, so nothing that an older one read is used again.
   const cacheDirectory = path.join(directory, reader);
   void fsp.readdir(directory).then((names) => Promise.all(names.filter((name) => name !== reader).map((name) => fsp.rm(path.join(directory, name), { recursive: true, force: true })))).catch(() => {});
@@ -79,14 +80,14 @@ function createTextStore(directory, getKey, reader = READER) {
     return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(12, -16)), decipher.final()]).toString('utf8'));
   };
   async function textOf(file) {
-    const { size, mtimeMs } = await fsp.stat(file);
+    const { size, mtimeMs } = await fsp.stat(await files.where(file));
     const name = crypto.createHash('sha1').update(`${file}|${size}|${mtimeMs}`).digest('hex');
     const cached = path.join(cacheDirectory, `${name}.bin`);
     const key = await getKey().catch(() => null);
     if (key) try { return { ...unseal(key, await fsp.readFile(cached)), cached: true }; } catch { /* not extracted yet, or with another key */ }
     if (!inflight.has(name)) {
       inflight.set(name, (async () => {
-        const value = await extract(file);
+        const value = await files.withPlain(file, extract);
         if (key) {
           await fsp.mkdir(cacheDirectory, { recursive: true, mode: 0o700 });
           await fsp.writeFile(`${cached}.tmp`, seal(key, value), { mode: 0o600 });

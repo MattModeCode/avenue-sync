@@ -11,6 +11,9 @@ files:
 artifactName: Avenue-Sync-${version}-${os}-${arch}.${ext}
 npmRebuild: false
 afterPack: build/ad-hoc-sign.cjs
+# Double-clicking a locked file opens it here.
+fileAssociations:
+  - { ext: locked, name: Locked course file, description: Course file locked by Avenue Sync, role: Viewer, rank: Owner }
 mac:
   category: public.app-category.productivity
   icon: assets/icon.png

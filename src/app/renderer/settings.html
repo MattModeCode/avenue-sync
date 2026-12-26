@@ -65,9 +65,18 @@
     <p>Connected assistants can also change automatic sync. Material you request may be sent to your assistant’s provider, with <button data-page="privacy" class="link">personal details hidden</button>.</p>
   </section>
   <section id="privacy" hidden>
-    <p>Names, student numbers, contact details and passwords are replaced with labels before an assistant gets anything through Avenue Sync. Your files are never changed. Only this window shows what a label stands for.</p>
+    <p>Names, student numbers, contact details and passwords are replaced with labels before an assistant gets anything through Avenue Sync. What your files say is never changed. Only this window shows what a label stands for.</p>
     <p id="checked" role="status"></p>
     <p class="warn" id="unlisted" hidden></p>
+    <h2>Locked files</h2>
+    <div class="panel">
+      <div class="row"><span class="tile" data-icon="lock"></span><div class="grow"><b id="lockState"></b><small id="lockHint" role="status"></small></div><button id="lockFiles"></button></div>
+      <div class="row" id="codeRow" hidden><div class="grow"><b>Recovery code</b><small id="codeHint"></small><pre id="codes" hidden></pre></div><button id="showCode">Show</button></div>
+    </div>
+    <details class="panel"><summary>Files from another computer</summary>
+      <form id="codeForm"><p>Enter the recovery code from the computer that locked them.</p><div class="tools"><input id="code" required autocomplete="off" spellcheck="false" aria-label="Recovery code" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"><button>Add code</button></div></form>
+    </details>
+    <div id="unlockedPart" hidden><h2>Unlocked by you</h2><p>These stay open to any program on this computer until you lock them again.</p><ul class="panel" id="unlocked"></ul></div>
     <h2>What was hidden</h2>
     <ul class="panel" id="documents"></ul>
     <div id="uncheckedPart" hidden><h2>Could not be checked</h2><p>These are pictures, scans, videos and other files without text to check, so assistants get nothing from them unless you share them.</p><ul class="panel" id="unchecked"></ul></div>
@@ -75,7 +84,7 @@
     <h2>Other files</h2>
     <div class="panel row"><span class="tile" data-icon="shield"></span><div class="grow"><b>Hide details in other files</b><small id="othersHint">Makes text copies of any files on this computer that are safe to give an assistant, also with your class lists. The originals are never changed.</small></div><button id="redactFiles">Choose files</button><button id="redactFolder">Choose a folder</button></div>
     <div id="othersPart" hidden><button id="showOthers">Show what was hidden</button><ul class="panel" id="others"></ul></div>
-    <p>This covers what goes through Avenue Sync. An assistant with access to files on this computer can still open your download folder directly, so do not give it that folder. Text inside pictures and scans is not checked.</p>
+    <p>This covers what goes through Avenue Sync. An assistant with access to files on this computer can open whatever is not locked in your download folder, and a locked file while you have it open. Text inside pictures and scans is not checked.</p>
   </section>
   <section id="activity" hidden>
     <p>Recent sign-ins and file transfers since you opened Avenue Sync.</p>
@@ -107,7 +116,7 @@
     <p id="detail" role="status"></p>
     <p>Avenue Sync stores your password using this computer’s encryption service. Approve Microsoft sign-in requests on your phone.</p>
     <button id="signOut" hidden>Sign out and forget account</button>
-    <dialog id="confirm"><h2>Forget this account?</h2><p>This clears the saved sign-in, course index, cached text, the record of what was hidden from AI and sync preferences. Your downloaded files stay on disk.</p><form method="dialog" class="tools"><button>Cancel</button><button value="forget" class="primary">Sign out</button></form></dialog>
+    <dialog id="confirm"><h2>Forget this account?</h2><p>This clears the saved sign-in, course index, cached text, the record of what was hidden from AI and sync preferences. Your downloaded files stay on disk. Locked ones stay locked, and this computer keeps their key.</p><form method="dialog" class="tools"><button>Cancel</button><button value="forget" class="primary">Sign out</button></form></dialog>
   </section>
 </main>
 <div id="message" role="status" hidden></div>

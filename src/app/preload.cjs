@@ -27,6 +27,11 @@ contextBridge.exposeInMainWorld('avenue', Object.freeze({
   redactFiles: (folders) => invoke('avenue:redact-files', { folders }),
   redactedValues: () => invoke('avenue:redacted-values'),
   openOriginal: (id) => invoke('avenue:open-original', id),
+  lockFiles: (on) => invoke('avenue:lock-files', on),
+  unlockFile: (id) => invoke('avenue:unlock-file', id),
+  lockAgain: (file) => invoke('avenue:lock-again', file),
+  recoveryCodes: () => invoke('avenue:recovery-codes'),
+  enterCode: (code) => invoke('avenue:enter-code', code),
   onLog: (callback) => { ipcRenderer.on('avenue:log', (_event, value) => callback(value)); },
   onProgress: (callback) => { ipcRenderer.on('avenue:progress', (_event, value) => callback(value)); },
 }));

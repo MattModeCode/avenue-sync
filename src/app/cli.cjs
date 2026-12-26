@@ -37,6 +37,7 @@ const USAGE = `avenue: find, read and download McMaster Avenue course files thro
   avenue files [COURSE] [--limit N]  what has been downloaded, newest first
   avenue sync [COURSE...] [--wait]   download everything new (every enabled course, or the ones named)
   avenue auto on|off                 switch automatic background sync
+  avenue lock                        lock the downloaded files that hold personal details (the app window unlocks them)
   avenue signin                      sign in again now (may ask for approval on your phone)
   avenue status | log | open         sign-in state, recent activity, the app window
   avenue mcp                         serve these as MCP tools on stdin/stdout
@@ -229,9 +230,13 @@ const OPERATIONS = {
     run: async ({ course = '', limit = 20 }) => (await call('GET', `/files?${new URLSearchParams({ course, limit: String(limit) })}`, undefined, LONG_MS)).files,
   },
   auto: { about: 'Turn automatic background sync of every enabled course on or off.', params: { on: { type: 'boolean', required: true, about: 'true to download everything automatically.' } }, run: ({ on }) => call('POST', '/auto', { on }) },
+  lock: { about: 'Lock the downloaded files that hold personal details or could not be checked.', params: {}, run: () => call('POST', '/lock', {}) },
   log: { about: 'Recent activity from the app.', params: {}, run: async () => (await call('GET', '/log')).events },
   open: { about: 'Open the Avenue Sync window (sign-in, settings).', params: {}, run: () => call('POST', '/open') },
 };
+
+// For a person at a terminal or in the app window, not for an assistant.
+const NOT_TOOLS = new Set(['open', 'lock']);
 
 // ---- Command line ----
 
@@ -285,7 +290,9 @@ const gradeLine = (g) => `${g.isTotal ? `${g.name} (category)` : `${g.category ?
 const hiddenLine = (d) => (d.hidden ? `\n${d.hidden} personal details are hidden here.` : '');
 const TEXT = {
   status: (d) => [`Automatic sync: ${d.autoSync ? 'on' : 'off'}`,
-    `Avenue: ${d.avenue.running ? 'syncing' : d.avenue.error ? `error: ${d.avenue.error}` : `last ok ${when(d.avenue.lastOkAt)}`} (sign-in ${d.avenue.session})`].join('\n'),
+    `Avenue: ${d.avenue.running ? 'syncing' : d.avenue.error ? `error: ${d.avenue.error}` : `last ok ${when(d.avenue.lastOkAt)}`} (sign-in ${d.avenue.session})`,
+    ...(d.locking ? [d.locking.on ? `Locked files: ${d.locking.files}` : `Files with personal details, not locked: ${d.locking.files}`] : [])].join('\n'),
+  lock: () => 'Locking has started. The files, the recovery code and the way to unlock are in Avenue Sync, under Hidden from AI.',
   signin: (d) => (d.state === 'signed-in' ? 'Signed in.' : d.state === 'waiting-mfa' ? `${d.detail} Then check status.` : `Not signed in (${d.state}): ${d.detail}`),
   courses: (rows) => (rows.length ? pad([['COURSE', 'ON', 'FILES', 'SIZE', 'LAST SYNC', 'NAME'], ...rows.map((c) => [c.code, c.enabled ? 'yes' : 'no', c.files, mb(c.bytes), when(c.lastSyncedAt), c.name])]) : 'No courses yet. Sign in first.'),
   find: (d) => {
@@ -364,12 +371,12 @@ async function cli(argv) {
 
 // ---- MCP server (JSON-RPC 2.0, one message per line) ----
 
-const INSTRUCTIONS = 'Avenue Sync hides personal details before you see them. A label such as [Student 12], [Person 4], [Student number 3] or [Email 2] stands for a real value, and the same label always means the same value. The student\'s own details read like [Alex] and [Alex\'s student number]. Use the labels as they are. Do not guess who or what they stand for, do not look for the original files, and do not ask for the values: the student can see them in the Avenue Sync window under Hidden from AI. Class lists are not shared. Paths lead to copies made for you. A file that could not be checked, such as a scan or a video, is not shared until the student allows it there.';
+const INSTRUCTIONS = 'Avenue Sync hides personal details before you see them. A label such as [Student 12], [Person 4], [Student number 3] or [Email 2] stands for a real value, and the same label always means the same value. The student\'s own details read like [Alex] and [Alex\'s student number]. Use the labels as they are. Do not guess who or what they stand for, do not look for the original files, and do not ask for the values: the student can see them in the Avenue Sync window under Hidden from AI. Class lists are not shared. Paths lead to copies made for you. In the download folder, a name ending in .locked is an encrypted original: do not open or unlock it, read the item here or the (redacted) text beside it. A file that could not be checked, such as a scan or a video, is not shared until the student allows it there.';
 
 const PROTOCOLS = ['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'];
 
 function toolList() {
-  return Object.entries(OPERATIONS).filter(([name]) => name !== 'open').map(([name, op]) => ({
+  return Object.entries(OPERATIONS).filter(([name]) => !NOT_TOOLS.has(name)).map(([name, op]) => ({
     name: `avenue_${name}`,
     description: op.about,
     inputSchema: {
@@ -425,7 +432,7 @@ async function handleRpc(message) {
   if (method === 'initialize') {
     if (typeof params.protocolVersion !== 'string') throw rpcError(-32602, 'Expected protocolVersion');
     const protocolVersion = PROTOCOLS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOLS.at(-1);
-    return { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'avenue-sync', version: '1.3.1' }, instructions: INSTRUCTIONS };
+    return { protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'avenue-sync', version: '1.4.0' }, instructions: INSTRUCTIONS };
   }
   if (method === 'ping') return {};
   if (method === 'tools/list') return { tools: toolList() };
@@ -435,7 +442,7 @@ async function handleRpc(message) {
     throw rpcError(-32602, 'Expected a tool name and optional arguments object');
   }
   const name = tool.slice('avenue_'.length);
-  if (!tool.startsWith('avenue_') || !Object.hasOwn(OPERATIONS, name) || name === 'open') throw rpcError(-32602, 'Unknown tool: ' + tool);
+  if (!tool.startsWith('avenue_') || !Object.hasOwn(OPERATIONS, name) || NOT_TOOLS.has(name)) throw rpcError(-32602, 'Unknown tool: ' + tool);
   try {
     const op = OPERATIONS[name];
     validateArguments(op, args);

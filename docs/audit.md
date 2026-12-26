@@ -30,6 +30,21 @@ A second review followed every way that course data can leave the app for an ass
 
 To check, run `npm test` and `npm run test:electron`. The second one asks the running app every question an assistant can, and looks for the invented personal details in each answer and each file that is handed out.
 
+### Locked originals
+
+Version 1.4.0 can also lock the originals, against an assistant that reads the download folder without going through the app.
+
+| Part | How it works |
+| --- | --- |
+| Format | A 32-byte header, then pieces of 1 MiB sealed with AES-256-GCM. The key of each file is derived with HKDF from a 128-bit secret and 16 random bytes of its own. A file that was changed, reordered or cut short does not open. The layout is described at the top of `src/app/locker.cjs`. |
+| Key | Encrypted by the system keychain, kept when the account is forgotten, and never replaced when it cannot be read. The recovery code is the secret itself with a checksum. Only the app window shows it. |
+| No data loss | A locked file is written, read back from the disk and compared before the original is removed. A file that the student has changed is left alone. |
+| New downloads | They are written to a private folder and checked there. If the check fails, nothing is kept and the next sync tries again. |
+| Opening | The app asks the student first, because an assistant can ask the system to open a file. The readable copy is private, read-only, and removed once no program has it open, when the app quits and when it starts. |
+| Local interface | `POST /lock` turns locking on. Nothing outside the window can unlock, open an original or show the code. |
+
+To check, run `npm test`. `test/locker.test.cjs` covers damaged files, lost keys, typing mistakes and a sync with locked files. `npm run test:electron` locks an invented folder, looks for the invented details in every file, unlocks it and compares every byte.
+
 ## Upgrade behaviour
 
 Older downloads have no stored digest. Scheduled sync leaves existing legacy files alone. A manual sync fetches the selected courses’ older items once for comparison, which can use substantial bandwidth. A single read or download verifies just the requested item. Local text search reports unverified items separately. Files that no longer match are preserved and new copies get numbered names.

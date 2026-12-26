@@ -84,14 +84,25 @@ Personal details are taken out on your computer before an assistant gets anythin
 | Passwords and passcodes, including those in meeting links | `[Password 1]` |
 
 - **It covers every answer.** Files, pages, grades, comments, announcements, the calendar, titles, file names, links and error messages all go through the same check. Searching for a classmate's name finds nothing. Class lists are refused.
-- **Your files never change.** Assistants only get copies, in a folder of their own, and are never told where your downloads are. When a file holds personal details, or a part of it could not be checked, the copy is plain text with labels in it.
+- **What your files say never changes.** Assistants only get copies, in a folder of their own, and are never told where your downloads are. When a file holds personal details, or a part of it could not be checked, the copy is plain text with labels in it.
 - **You can see what was hidden.** Open **Hidden from AI** for each document and the value behind every label. There you can also mark a value as not personal, or share a file as is. Assistants have no way to open this page.
 - **If it cannot check, it does not share.** Without the class lists, nothing is answered. Scans, pictures, videos, zip files and other types it cannot read stay on your computer until you allow them, one by one, under **Hidden from AI**.
 - **It works on your other files too.** Under **Other files**, choose files or a whole folder. You get redacted text copies beside them, ready to give to any assistant, and the originals stay as they were.
 
 Instructors and teaching assistants stay visible in the courses they teach, and grades stay visible without a name. What counts as personal follows Ontario's [FIPPA](https://www.ontario.ca/laws/statute/90f31) and McMaster's [Data and Information Classification Policy](https://secretariat.mcmaster.ca/app/uploads/Data-and-Information-Classification-Policy.pdf).
 
-Know the limits. Text inside pictures is not read, so a document that is shared with its pictures can show a name in one. A nickname or an unusual name on no class list can be missed. An assistant that can open files on your computer can still open your download folder directly, so do not give it that folder.
+#### Lock the originals
+
+An assistant such as Claude Code or Codex can also open files on your computer by itself. **Lock files**, under **Hidden from AI**, covers that. Each download with personal details, or that could not be checked, is encrypted where it is: `Lab groups.pdf` becomes `Lab groups.pdf.locked`, and `Lab groups (redacted).txt` appears beside it with labels in place of the details. A file that could not be checked, such as a zip or a video, gets no copy. Everything else in the folder stays as it is.
+
+- **You still open them.** Double-click a locked file and choose **Open** to see it as it always looked, or **Unlock** to put the ordinary file back. The question is there because any program can ask your computer to open a file, but only you can answer. On Windows, use **Open original** in the app if a double-click does nothing.
+- **New downloads need nothing from you.** They wait in a private folder while the rules check them, and reach your download folder readable or locked.
+- **Save the recovery code.** The key is guarded by this computer's keychain and is kept when you sign out. The code, shown only in the window, opens your files on another computer.
+- **Unlock everything** puts every file back, byte for byte, and turns locking off. The app removes an original only after the locked file was opened again and matched it.
+
+Locking is off until you turn it on, in the window or with `avenue lock`. Only the window can unlock.
+
+Know the limits. Text inside pictures is not read, so a document that is shared with its pictures can show a name in one. A nickname or an unusual name on no class list can be missed. Without locking, an assistant that can open files on your computer can open your whole download folder. With it, these stay readable: a locked file while you have it open, the names of files, your own notes and copies you made elsewhere, and older versions in backups or a Git history.
 
 ### Terminal
 

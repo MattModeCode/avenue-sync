@@ -8,6 +8,7 @@ const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const core = require('./core.cjs');
 const { fitRelative } = require('../path-fit.cjs');
+const { SUFFIX } = require('../../app/locker.cjs');
 const catalogs = require('./catalog.cjs');
 
 const DOWNLOAD_ATTEMPTS = 3;
@@ -37,10 +38,12 @@ async function checkParents(root, file, create = false) {
   }
 }
 
-async function safeFile(root, file, sha256) {
+// `locker` also finds the file in its locked form, under the same name.
+async function safeFile(root, file, sha256, locker = null) {
   try {
     if (!root || !path.isAbsolute(file) || file !== path.resolve(file)) return false;
     await checkParents(root, file);
+    if (await locker?.holds(file, sha256)) return true;
     if (!(await fsp.lstat(file)).isFile()) return false;
     return sha256 === undefined || (await hashFile(file)) === sha256;
   } catch { return false; }
@@ -55,34 +58,38 @@ async function resolveTarget(root, relative) {
 
 // Publish without replacing a file created during the download, including by another worker.
 // A live page never takes over a numbered copy: that one may be the student's, and the next change would overwrite it.
-async function publish(root, temporary, file, { bytes, sha256 }, index, isLive = false) {
+// A name is taken by either form of a file, the readable one or the locked one.
+async function publish(root, temporary, file, { bytes, sha256 }, index, { isLive = false, isLocked = false, locker = null } = {}) {
   await checkParents(root, file);
   const { dir, name, ext } = path.parse(file);
   const twin = isLive ? null : index?.lookup(path.basename(file), bytes);
-  if (twin && twin !== file && await safeFile(root, twin, sha256)) return { savedAs: twin, adopted: true };
+  if (twin && twin !== file && await safeFile(root, twin, sha256, locker)) return { savedAs: twin, adopted: true };
+  const forms = isLocked ? [SUFFIX, ''] : ['', SUFFIX];
   for (let n = 1; n < 10000; n += 1) {
     const candidate = n === 1 ? file : path.join(dir, `${name} (${n})${ext}`);
     try {
-      try { await fsp.link(temporary, candidate); }
+      if (locker && await fsp.lstat(candidate + forms[1]).then(() => true, () => false)) throw Object.assign(new Error('That name is taken.'), { code: 'EEXIST' });
+      try { await fsp.link(temporary, candidate + forms[0]); }
       catch (error) {
         // Some removable volumes do not support hard links.
         if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) throw error;
-        await fsp.copyFile(temporary, candidate, fs.constants.COPYFILE_EXCL);
+        await fsp.copyFile(temporary, candidate + forms[0], fs.constants.COPYFILE_EXCL);
       }
       if (!isLive) index?.add(candidate, bytes);
       return { savedAs: candidate, adopted: false };
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      if ((n === 1 || !isLive) && await safeFile(root, candidate, sha256)) return { savedAs: candidate, adopted: true };
+      if ((n === 1 || !isLive) && await safeFile(root, candidate, sha256, locker)) return { savedAs: candidate, adopted: true };
     }
   }
   throw new Error(`No free file name for ${file}`);
 }
 
 // A page the crawler wrote earlier is updated where it is, as long as nobody has changed it since.
-async function replaceFile(root, temporary, file) {
+async function replaceFile(root, temporary, file, isLocked = false) {
   await checkParents(root, file);
-  await fsp.rename(temporary, file);
+  await fsp.rename(temporary, isLocked ? file + SUFFIX : file);
+  await fsp.rm(isLocked ? file : file + SUFFIX, { force: true });
   return { savedAs: file, adopted: false };
 }
 
@@ -94,6 +101,7 @@ async function hashFile(file) {
 
 async function downloadTo({ fetchFn, url, file, temporary, sleep, root }) {
   let lastError;
+  let isOurs = false; // whether this download made the temporary file
   for (let attempt = 1; attempt <= DOWNLOAD_ATTEMPTS; attempt += 1) {
     try {
       const response = await fetchFn(url);
@@ -104,6 +112,7 @@ async function downloadTo({ fetchFn, url, file, temporary, sleep, root }) {
       await checkParents(root, file);
       const hash = crypto.createHash('sha256');
       let bytes = 0;
+      isOurs = true;
       const body = Readable.fromWeb(response.body);
       body.on('data', (chunk) => { hash.update(chunk); bytes += chunk.length; });
       await pipeline(body, fs.createWriteStream(temporary, { mode: 0o644, flags: 'wx' }));
@@ -111,7 +120,7 @@ async function downloadTo({ fetchFn, url, file, temporary, sleep, root }) {
     } catch (error) {
       // A lapsed session will not come back by asking again; the job signs in and reruns instead.
       if (error.expired || error.code === 'EEXIST') throw error;
-      if (await safeFile(root, temporary)) await fsp.rm(temporary, { force: true });
+      if (isOurs) await fsp.rm(temporary, { force: true });
       lastError = error;
       if (attempt < DOWNLOAD_ATTEMPTS) await sleep(RETRY_BASE_MS * 2 ** (attempt - 1));
     }
@@ -119,11 +128,36 @@ async function downloadTo({ fetchFn, url, file, temporary, sleep, root }) {
   throw lastError;
 }
 
-// One file that is not a course item (a link someone asked to keep), under the same path and overwrite rules.
-async function saveLoose({ root, folders, name, body, platform = process.platform }) {
-  const file = await resolveTarget(root, fitPlanned(root, core.buildPath([...folders, name]), platform));
+// Where a download is written. With `guard` it waits in a private place, is checked there, and enters the download folder
+// only as it may stay: readable, or locked. guard: { incoming(file), check(entry, at) -> { mustLock, text }, seal(from, to),
+// keepCopy(file, text) }.
+function stage(guard, file) {
   const temporary = path.join(path.dirname(file), `${crypto.randomBytes(8).toString('hex')}.part`);
+  let waiting = temporary;
+  let verdict = { mustLock: false, text: null };
+  return {
+    temporary,
+    open: async () => { if (guard) waiting = await guard.incoming(file); return waiting; },
+    admit: async (entry) => {
+      if (!guard) return false;
+      verdict = await guard.check(entry, waiting);
+      if (verdict.mustLock) await guard.seal(waiting, temporary);
+      else await fsp.copyFile(waiting, temporary, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE).then(() => fsp.chmod(temporary, 0o644));
+      return verdict.mustLock;
+    },
+    // A file that was there already is looked at with the rest of the library.
+    finish: async ({ savedAs, adopted }) => { if (guard && !adopted) await guard.keepCopy(savedAs, verdict.mustLock ? verdict.text : null); },
+    clear: async () => { for (const one of new Set([waiting, temporary])) await fsp.rm(one, { force: true }); },
+  };
+}
+
+// One file that is not a course item (a link someone asked to keep), under the same path and overwrite rules.
+// entryOf(sha256, file) says what it is, for the check.
+async function saveLoose({ root, folders, name, body, platform = process.platform, locker = null, guard = null, entryOf = () => ({}) }) {
+  const file = await resolveTarget(root, fitPlanned(root, core.buildPath([...folders, name]), platform));
+  const staged = stage(guard, file);
   try {
+    const temporary = await staged.open();
     let outcome;
     if (typeof body === 'string') outcome = await writeText(temporary, body);
     else {
@@ -134,11 +168,11 @@ async function saveLoose({ root, folders, name, body, platform = process.platfor
       await pipeline(stream, fs.createWriteStream(temporary, { mode: 0o644, flags: 'wx' }));
       outcome = { bytes, sha256: hash.digest('hex') };
     }
-    const { savedAs, adopted } = await publish(root, temporary, file, outcome, null);
-    return { path: savedAs, alreadyHad: adopted, ...outcome };
-  } finally {
-    if (await safeFile(root, temporary)) await fsp.rm(temporary, { force: true });
-  }
+    const isLocked = await staged.admit(entryOf(outcome.sha256, file));
+    const result = await publish(root, staged.temporary, file, outcome, null, { isLocked, locker });
+    await staged.finish(result);
+    return { path: result.savedAs, alreadyHad: result.adopted, ...outcome };
+  } finally { await staged.clear(); }
 }
 
 async function writeText(temporary, text) {
@@ -298,6 +332,7 @@ async function runAvenueSync(deps) {
     fetchFn, root, manifestFile, log = () => {}, setProgress = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
     now = () => new Date(), platform = process.platform, overrides = {}, pick = () => ({ enabled: true, destination: '' }),
     openMedia = async () => { throw new Error('This video can only be downloaded by the app.'); }, verifyLegacy = true, only = null, index = null, onCourses = () => {}, catalog = null,
+    locker = null, guard = null,
   } = deps;
   const settings = { ...core.DEFAULT_SETTINGS, ...overrides, concurrency: CONCURRENCY };
   const crawler = newCrawler(fetchFn, settings, sleep);
@@ -360,8 +395,8 @@ async function runAvenueSync(deps) {
       if (planned.has(key) || entry?.status !== 'ok' || !settings.kinds[topic.kind]) continue;
       // Scheduled runs must not silently download a student's entire old library.
       // Explicit Sync now or an individual read/get can verify an older entry.
-      if (!entry.sha256 && !verifyLegacy && await safeFile(root, entry.savedAs)) continue;
-      if (entry.sha256 && await safeFile(root, entry.savedAs, entry.sha256)) {
+      if (!entry.sha256 && !verifyLegacy && await safeFile(root, entry.savedAs, undefined, locker)) continue;
+      if (entry.sha256 && await safeFile(root, entry.savedAs, entry.sha256, locker)) {
         if (only) have.push(entry.savedAs);
       } else {
         unchanged -= 1;
@@ -384,23 +419,24 @@ async function runAvenueSync(deps) {
     if (expired) return;
     try {
       const file = await resolveTarget(root, fitPlanned(root, wanted, platform));
-      const temporary = path.join(path.dirname(file), `${crypto.randomBytes(8).toString('hex')}.part`);
+      const staged = stage(guard, file);
       try {
+        const temporary = await staged.open();
         const outcome = topic.inlineBody !== null ? await writeText(temporary, topic.inlineBody)
           // A video's address is short-lived and belongs to its player, so each attempt asks for a new one.
           : await downloadTo({ fetchFn: topic.kind === 'video' ? openMedia : fetchFn, url: topic.downloadUrl, file, temporary, sleep, root });
         const previous = manifest.entries[core.keyOf(topic)];
         // A copy the student put elsewhere is never taken for the app's own page: the next change would overwrite it.
-        const isOurs = core.isLive(topic) && previous?.sha256 && await safeFile(root, previous.savedAs, previous.sha256);
-        const result = isOurs ? await replaceFile(root, temporary, previous.savedAs) : await publish(root, temporary, file, outcome, index, core.isLive(topic));
+        const isOurs = core.isLive(topic) && previous?.sha256 && await safeFile(root, previous.savedAs, previous.sha256, locker);
+        const isLocked = await staged.admit({ id: core.keyOf(topic), title: topic.title, course: course.orgUnitId, kind: topic.kind, savedAs: isOurs ? previous.savedAs : file });
+        const result = isOurs ? await replaceFile(root, staged.temporary, previous.savedAs, isLocked) : await publish(root, staged.temporary, file, outcome, index, { isLive: core.isLive(topic), isLocked, locker });
+        await staged.finish(result);
         if (result.adopted) adopted += 1;
         else downloaded += 1;
         saved.push(result.savedAs);
         manifest = core.recordResult(manifest, topic, planned, 'ok', { bytes: outcome.bytes, savedAs: result.savedAs, at: now().toISOString() });
         manifest.entries[core.keyOf(topic)].sha256 = outcome.sha256;
-      } finally {
-        if (await safeFile(root, temporary)) await fsp.rm(temporary, { force: true });
-      }
+      } finally { await staged.clear(); }
     } catch (error) {
       if (error.expired) { expired = error; return; }
       manifest = core.recordResult(manifest, topic, planned, 'failed', { error: error.message });
@@ -438,4 +474,4 @@ function summarize(result) {
   return `Avenue sync: ${parts.join(', ')} across ${result.courses} course${result.courses === 1 ? '' : 's'}.${tail}`;
 }
 
-module.exports = { AVENUE_ORIGIN, listCourses, resolveCourse, matchTopics, findTopics, courseCatalog, courseDeadlines, courseGrades, courseEvents, classList, askEach, runAvenueSync, summarize, resolveTarget, safeFile, loadManifest, saveLoose };
+module.exports = { AVENUE_ORIGIN, listCourses, resolveCourse, matchTopics, findTopics, courseCatalog, courseDeadlines, courseGrades, courseEvents, classList, askEach, runAvenueSync, summarize, resolveTarget, safeFile, hashFile, loadManifest, saveLoose };
