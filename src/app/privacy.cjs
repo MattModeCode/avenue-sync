@@ -28,6 +28,10 @@ const emptyRecord = () => ({ version: 1, labels: {}, documents: {}, unchecked: {
 const folderName = (id) => id.replace(/[^\w-]+/g, '-');
 // A page as it was saved holds more than it shows, such as addresses and comments.
 const isMarkup = (file) => /\.(?:html?|xhtml|rtf)$/i.test(file);
+// Word numbers its headings and shapes with nine digits of its own, in parts of a file that nobody reads. McMaster's
+// student numbers start with 400.
+// shortcut: an older student number that is only in such a part does not lock the file, until the reader can tell them apart
+const withoutOwnNumbering = (hidden) => hidden.replace(/_[A-Za-z]+\d+|(?<!\d)(?!400)\d{9}(?!\d)/g, ' ');
 const LEFT_OUT = '[encoded data left out]'; // what the tool puts in place of a picture inside a text file
 const UNCHECKED = 'It could not be checked for personal details, so it is not shared. The student can look at it and share it in Avenue Sync, under Hidden from AI.';
 
@@ -193,7 +197,7 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
     const { text, hidden } = document(entry.id, entry, contents.text);
     if (isAllowed || hidden) return { mustLock: !isAllowed, text };
     const rest = contents.about + (isMarkup(at) ? `\n${await withPlain(at, (file) => fsp.readFile(file, 'utf8'))}` : '');
-    return { mustLock: clean(rest, { course: entry.course }).found.size > 0, text };
+    return { mustLock: clean(withoutOwnNumbering(rest), { course: entry.course }).found.size > 0, text };
   }
 
   // The same for one file, which may still be waiting at another place than where it will be saved.
