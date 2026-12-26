@@ -12,6 +12,7 @@ const { app, BrowserWindow, dialog, safeStorage, session, shell } = require('ele
 const { PARTITION } = require('../src/sites.cjs');
 const core = require('../src/sync/avenue/core.cjs');
 const { docx, pdf } = require('./helpers/fixtures.cjs');
+const { canRead, extract } = require('../src/app/extract.cjs');
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'avenue-hidden-'));
 app.setPath('userData', data);
@@ -218,6 +219,86 @@ app.whenReady().then(async () => {
   assert.match(made[1], /Quillon Zarnecki/);
   assert.match(shown[0], /files checked/);
   assert.match(shown[1], SECRETS);
+
+  // Locked, so that a program which reads the download folder itself finds nothing either.
+  const until = async (isDone, what) => { for (let i = 0; !(await isDone()); i += 1) { assert.ok(i < 200, what); await later(100); } };
+  const state = async () => (await inWindow('window.avenue.hidden()')).locking;
+  const plain = hashes();
+  const before = (await ask('/status')).value.locking;
+  assert.equal(before.on, false);
+  assert.ok(before.files > 5);
+  await ask('/lock', {});
+  await until(async () => { const { files: count, progress } = await state(); return count >= before.files && !progress; }, 'the files were not locked');
+  const namesNow = () => Object.keys(hashes()).sort();
+  const lockedNames = namesNow();
+  assert.ok(lockedNames.some((name) => name.endsWith('.docx.locked')) && lockedNames.some((name) => name.endsWith('clean.pdf') || name.endsWith('Clean handout.pdf')), lockedNames.join('\n'));
+  const readable = async () => {
+    const found = [];
+    for (const name of namesNow()) {
+      const file = path.join(root, name);
+      const text = fs.readFileSync(file, 'latin1') + (name.endsWith('.locked') || !canRead(file) ? '' : (await extract(file)).text);
+      if (SECRETS.test(text)) found.push(name);
+    }
+    return found;
+  };
+  assert.deepEqual(await readable(), []);
+  assert.ok(lockedNames.some((name) => / \(redacted\)\.txt$/.test(name) && /\[Student 1\]/.test(fs.readFileSync(path.join(root, name), 'utf8'))));
+  for (const id of ids) assert.equal((await ask(`/read?id=${encodeURIComponent(id)}`)).status, 200, id);
+  assert.ok((await ask('/files?limit=100')).value.files.every((file) => !file.path || !file.path.endsWith('.locked')));
+  assert.ok((await ask('/grep?q=worked')).value.hits.length > 0);
+  await ask('/sync', {});
+  await until(async () => { const { avenue: { running, error } } = (await ask('/status')).value; assert.equal(error, ''); return !running; }, 'the sync did not end');
+  await later(1000);
+  assert.deepEqual(namesNow(), lockedNames, 'a sync knows its locked files again');
+  const kept = await ask('/save', { url: '/d2l/home/100' });
+  assert.equal(kept.value.alreadyHad, true, JSON.stringify(kept.value));
+  assert.deepEqual(await readable(), []);
+
+  // Only a person can open one: any program can ask the system to.
+  const target = lockedNames.find((name) => name.endsWith('.docx.locked') && !name.startsWith('Saved'));
+  const original = target.slice(0, -'.locked'.length);
+  const sum = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const opened = [];
+  shell.openPath = async (file) => { opened.push([path.basename(file), sum(file)]); return ''; };
+  const press = async (label) => {
+    let shownBox = null;
+    dialog.showMessageBox = async (options) => { shownBox = options; return { response: options.buttons.indexOf(label) }; };
+    app.emit('open-file', { preventDefault: () => {} }, path.join(root, target));
+    await until(async () => shownBox, 'nobody was asked');
+    await later(300);
+    return shownBox;
+  };
+  assert.deepEqual((await press('Cancel')).buttons, ['Open', 'Unlock', 'Cancel']);
+  assert.deepEqual(opened, []);
+  await press('Open');
+  assert.deepEqual(opened, [[path.basename(original), plain[original]]]);
+  assert.ok(!fs.existsSync(path.join(root, original)));
+  await press('Unlock');
+  assert.equal(sum(path.join(root, original)), plain[original]);
+  assert.equal((await state()).unlocked.length, 1);
+  await ask('/lock', {});
+  await later(1500);
+  assert.ok(fs.existsSync(path.join(root, original)), 'what a person unlocked stays unlocked');
+  await inWindow('window.avenue.hidden().then(({ locking }) => window.avenue.lockAgain(locking.unlocked[0].file))');
+  await until(async () => fs.existsSync(path.join(root, target)) && !fs.existsSync(path.join(root, original)), 'it was not locked again');
+
+  assert.equal((await state()).isCodeSeen, false);
+  const [code] = await inWindow('window.avenue.recoveryCodes()');
+  assert.match(code, /^(?:[0-9A-Z]{4}-){6}[0-9A-Z]{4}$/);
+  for (const route of ['/unlock', '/recovery-codes', '/codes']) assert.equal((await ask(route, {})).status, 404);
+  assert.ok(!seen.join('').includes(code) && !fs.readFileSync(path.join(data, 'file-lock.bin'), 'latin1').includes(code.slice(0, 9)));
+
+  const page = await inWindow(`(async () => {
+    document.querySelector('nav [data-page=privacy]').click();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const locked = document.querySelector('#privacy').innerText;
+    document.querySelector('#lockFiles').click();
+    for (let i = 0; i < 200 && document.querySelector('#lockState').innerText !== 'Not locked'; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    return [locked, document.querySelector('#lockState').innerText, document.querySelector('#lockFiles').innerText];
+  })()`);
+  assert.match(page[0], /\d+ files locked/);
+  assert.deepEqual(page.slice(1), ['Not locked', 'Lock files']);
+  assert.deepEqual(hashes(), plain, 'unlocking everything puts every byte back');
   console.log(`Hidden from AI tests passed (${seen.length} answers checked).`);
   app.exit(0);
 }).catch((error) => { console.error(error); app.exit(1); });

@@ -134,6 +134,9 @@ pre { overflow-wrap:anywhere; white-space:pre-wrap; padding:14px; background:var
 details[open] summary { margin-bottom:14px }
 #documents li+li,#unchecked li+li,#notPersonal li+li,#others>li+li { border-top:1px solid var(--line) }
 .document { margin:0; padding:14px 20px }
+#codes { margin:12px 0 0; font-size:15px; letter-spacing:.04em; white-space:pre }
+#code { flex:1; min-width:0; font-family:ui-monospace,monospace }
+#codeForm .tools { margin-top:12px }
 .document>summary small { display:inline; margin-left:10px }
 .document>summary b { overflow-wrap:anywhere }
 .hiddenItem { display:grid; grid-template-columns:minmax(150px,1fr) minmax(0,1.6fr) 74px auto; gap:12px; align-items:center; padding:9px 0; font-size:13px }

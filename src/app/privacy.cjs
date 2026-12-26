@@ -28,6 +28,10 @@ const emptyRecord = () => ({ version: 1, labels: {}, documents: {}, unchecked: {
 const folderName = (id) => id.replace(/[^\w-]+/g, '-');
 // A page as it was saved holds more than it shows, such as addresses and comments.
 const isMarkup = (file) => /\.(?:html?|xhtml|rtf)$/i.test(file);
+// Word numbers its headings and shapes with nine digits of its own, in parts of a file that nobody reads. McMaster's
+// student numbers start with 400.
+// shortcut: an older student number that is only in such a part does not lock the file, until the reader can tell them apart
+const withoutOwnNumbering = (hidden) => hidden.replace(/_[A-Za-z]+\d+|(?<!\d)(?!400)\d{9}(?!\d)/g, ' ');
 const LEFT_OUT = '[encoded data left out]'; // what the tool puts in place of a picture inside a text file
 const UNCHECKED = 'It could not be checked for personal details, so it is not shared. The student can look at it and share it in Avenue Sync, under Hidden from AI.';
 
@@ -39,8 +43,9 @@ async function inParallel(items, width, work) {
 // vault: { load(name), save(name, value), drop(name) } keeps JSON encrypted. fetchClassList(courseId) answers
 // { people } or { closed: true }. courses() lists the active courses on disk, and loadCourses() asks for them when there
 // are none. textOf(file) is the shared text store.
+// withPlain(file, work) runs work on a readable form of a file that may be locked.
 // copies is the one folder that assistants are given paths in, so nothing else may be kept beside it.
-function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, root, copies, textOf, log = () => {}, now = Date.now }) {
+function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, root, copies, textOf, withPlain = (file, work) => work(file), log = () => {}, now = Date.now }) {
   const lexicon = loadNames();
   let lists = { courses: {} };
   let record = emptyRecord();
@@ -49,6 +54,7 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
   let saving = null;
   let checking = null;
   let checkNext = null;
+  let lockable = new Set(); // ids of the files that have to be locked, as of the last check
   let progress = { done: 0, total: 0 };
   let generation = 0; // raised when the account is forgotten, so work under way keeps nothing
   const failedAt = new Map();
@@ -167,7 +173,7 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
   async function file({ id, title, course, kind, savedAs }) {
     const isStudentWork = STUDENT_WORK.has(kind);
     const contents = await contentsOf(savedAs);
-    if (record.allowedFiles.includes(id)) return { text: contents?.text ?? null, path: await handOut(id, path.basename(savedAs), savedAs), hidden: 0, note: '', isAllowed: true };
+    if (record.allowedFiles.includes(id)) return { text: contents?.text ?? null, path: await withPlain(savedAs, (at) => handOut(id, path.basename(savedAs), at)), hidden: 0, note: '', isAllowed: true };
     requireList(course);
     if (!contents) {
       if (!record.unchecked[id]) { record.unchecked[id] = { title, course, savedAs }; save(); }
@@ -179,9 +185,28 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
     const name = clean(path.basename(savedAs), { course, isStudentWork: true }).text;
     const left = contents.unread + result.text.split(LEFT_OUT).length - 1;
     const isWhole = !isStudentWork && !result.hidden && !left && !isMarkup(savedAs) && !clean(contents.about, { course }).found.size;
-    if (isWhole) return { ...result, path: await handOut(id, name, savedAs), note: '' };
+    if (isWhole) return { ...result, path: await withPlain(savedAs, (at) => handOut(id, name, at)), note: '' };
     const parts = left ? ` ${left} ${left === 1 ? 'part of it, such as a picture or a note, could not be checked and is' : 'parts of it, such as pictures or notes, could not be checked and are'} left out.` : '';
     return { ...result, path: await handOut(id, isPlain(savedAs) && !isMarkup(savedAs) ? name : `${name}.txt`, null, result.text), note: `A text copy${result.hidden ? ' with personal details hidden' : ''}. The original is unchanged.${parts}` };
+  }
+
+  // Whether a file has to be locked, and the redacted text to keep beside it, or null when nothing could be checked.
+  async function verdict(entry, contents, at = entry.savedAs) {
+    const isAllowed = record.allowedFiles.includes(entry.id);
+    if (!contents) return { mustLock: !isAllowed, text: null };
+    const { text, hidden } = document(entry.id, entry, contents.text);
+    if (isAllowed || hidden) return { mustLock: !isAllowed, text };
+    const rest = contents.about + (isMarkup(at) ? `\n${await withPlain(at, (file) => fsp.readFile(file, 'utf8'))}` : '');
+    return { mustLock: clean(withoutOwnNumbering(rest), { course: entry.course }).found.size > 0, text };
+  }
+
+  // The same for one file, which may still be waiting at another place than where it will be saved.
+  async function inspect(entry, at = entry.savedAs) {
+    await ready();
+    requireList(entry.course);
+    const contents = await contentsOf(at);
+    if (!contents && !record.unchecked[entry.id]) { record.unchecked[entry.id] = { title: entry.title, course: entry.course, savedAs: entry.savedAs }; save(); }
+    return verdict(entry, contents, at);
   }
 
   // Puts a copy of `source`, or `text`, in the folder for assistants, and takes away what was there for this item before.
@@ -256,6 +281,7 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
       const numbers = new Map();
       const unchecked = {};
       let skipped = 0;
+      const toLock = new Set();
       const readable = [];
       await inParallel(entries, FILES_AT_ONCE, async (entry) => {
         if (run !== generation) return;
@@ -264,6 +290,7 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
         if (!contents) {
           skipped += 1;
           unchecked[entry.id] = { title: entry.title, course: entry.course, savedAs: entry.savedAs };
+          if ((await verdict(entry, null)).mustLock) toLock.add(entry.id);
           return;
         }
         readable.push(entry);
@@ -277,11 +304,12 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
       }
       for (const entry of readable) {
         if (run !== generation) return null;
-        try { document(entry.id, entry, (await textOf(entry.savedAs)).text); } catch { skipped += 1; }
+        try { if ((await verdict(entry, await textOf(entry.savedAs))).mustLock) toLock.add(entry.id); } catch { skipped += 1; }
         await new Promise(setImmediate); // the app also answers assistants and draws its window
       }
       record.unchecked = unchecked;
-      record.checked = { at: now(), files: readable.length, skipped };
+      lockable = toLock;
+      record.checked = { at: now(), files: readable.length, skipped, toLock: toLock.size };
       save();
       return record.checked;
     })().finally(() => { checking = null; });
@@ -296,7 +324,9 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
   const keyOfLabel = (label) => Object.keys(record.labels).find((key) => record.labels[key].label === label);
 
   return {
-    ready, line, document, page, file, answer, checkLibrary,
+    ready, line, document, page, file, answer, checkLibrary, inspect,
+    checked: () => record.checked || null,
+    mustLock: (id) => lockable.has(id),
     kindOfPage: (url) => (isStudentPage(url) ? 'discussion' : ''),
     // Marks an answer the student allowed to go out unchanged.
     allowed: (value) => { asIs.add(value); return value; },
@@ -305,8 +335,8 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
       await loaded;
       const isChecked = (id) => !record.unchecked[id];
       return {
-        documents: Object.entries(record.documents).filter(([id]) => isChecked(id)).map(([id, { title, course, savedAs, found }]) => ({ id, title, course, isFile: Boolean(savedAs), items: Object.entries(found).map(([label, count]) => ({ label, count })) })),
-        unchecked: Object.entries(record.unchecked).map(([id, { title, course }]) => ({ id, title, course })),
+        documents: Object.entries(record.documents).filter(([id]) => isChecked(id)).map(([id, { title, course, savedAs, found }]) => ({ id, title, course, savedAs, items: Object.entries(found).map(([label, count]) => ({ label, count })) })),
+        unchecked: Object.entries(record.unchecked).map(([id, { title, course, savedAs }]) => ({ id, title, course, savedAs })),
         notPersonal: record.notPersonal.map((key) => ({ key, value: record.labels[key]?.value || key })),
         allowedFiles: record.allowedFiles, checked: record.checked || null, checking: checking ? progress : null,
         people: people?.size || 0, unavailable: courses().filter((course) => !lists.courses[course.orgUnitId] || lists.courses[course.orgUnitId].closed).map((course) => course.code),
@@ -332,6 +362,7 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
       lists = { courses: {} };
       record = emptyRecord();
       people = null;
+      lockable = new Set();
       failedAt.clear();
       released.clear();
     },

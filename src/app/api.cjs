@@ -105,6 +105,7 @@ function createApi({ token, handlers }) {
       return [200, await handlers.news({ course: url.searchParams.get('course') || '', since, limit: number(url, 'limit', FIND_LIMIT, 1, MAX_LIMIT), fresh: url.searchParams.get('fresh') === '1' })];
     }
     if (key === 'POST /open') return [200, await handlers.openSettings()];
+    if (key === 'POST /lock') return [200, await handlers.lock()];
     if (key === 'POST /signin') return [200, await handlers.signIn()];
     if (key === 'POST /auto') {
       const body = await readBody(request);

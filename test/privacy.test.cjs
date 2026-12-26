@@ -304,3 +304,19 @@ test('no piece of a page can hold a name that was cut in two', async () => {
   }
   assert.ok(slice(text, 0, 200).text.length); // the raw text does hold them
 });
+
+test('a file is locked for what any part of it says about a person, not for the numbering that Word gives its headings', async () => {
+  const words = 'Newton found three laws of motion that hold for slow objects.';
+  const locks = async (text, about, kind) => {
+    const { put, privacy } = guard({ textOf: async () => ({ text, about, unread: 0 }) });
+    return (await privacy.inspect(entry('100/file/1', put('notes.docx', 'x'), kind))).mustLock;
+  };
+  assert.equal(await locks(words, '_Toc512345678\n512345678\n_Ref400000009'), false);
+  assert.equal(await locks(words, 'Quillon Zarnecki'), true);
+  assert.equal(await locks(words, '400000002'), true);
+  assert.equal(await locks(`${words} Ask 512345678.`, ''), true, 'any such number in the text itself still counts');
+  const { put, privacy } = guard();
+  assert.equal((await privacy.inspect(entry('100/file/2', put('page.html', `<p>${words}</p><!-- Quillon Zarnecki -->`)))).mustLock, true);
+  assert.equal((await privacy.inspect(entry('100/file/3', put('photo.png', 'x')))).mustLock, true);
+  assert.equal((await privacy.inspect(entry('100/file/4', put('clean.html', `<p>${words}</p>`)))).mustLock, false);
+});

@@ -3,6 +3,7 @@
 // Name and size identify candidates only. Sync checks their contents before reuse.
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const { plainPath, plainSize } = require('./locker.cjs');
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.obsidian']);
 const SKIP_FILES = new Set(['.DS_Store']);
@@ -25,8 +26,10 @@ async function buildIndex(root) {
   await walk(root, async (file) => {
     try {
       const stat = await fsp.lstat(file);
-      const key = keyOf(path.basename(file), stat.size);
-      if (stat.isFile() && !files.has(key)) files.set(key, file);
+      // A locked file is listed as what it holds, under its own name.
+      const plain = plainPath(file);
+      const key = keyOf(path.basename(plain), plain === file ? stat.size : plainSize(stat.size));
+      if (stat.isFile() && !files.has(key)) files.set(key, plain);
     } catch { /* vanished mid-walk */ }
   });
   return {

@@ -48,6 +48,8 @@ test('the text store extracts once, then answers from its cache', async () => {
   for (const name of fs.readdirSync(cache, { recursive: true }).filter((one) => /\.bin$/.test(one))) assert.doesNotMatch(fs.readFileSync(path.join(cache, name), 'latin1'), /line/, 'the cache is encrypted');
   assert.equal((await createTextStore(cache, async () => Buffer.alloc(32, 8)).textOf(file)).cached, false, 'another key reads nothing');
   assert.equal((await createTextStore(cache, async () => Buffer.alloc(32, 8), 'newer').textOf(file)).cached, false, 'a newer reader reads again');
+  // The older one's folder is cleared in the background.
+  for (let i = 0; fs.readdirSync(cache).length > 1 && i < 100; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(fs.readdirSync(cache), ['newer'], 'and what the older one kept is gone');
   const without = createTextStore(path.join(dir, 'none'), async () => { throw new Error('locked'); });
   assert.equal((await without.textOf(file)).text, 'first line\nsecond line');

@@ -29,6 +29,7 @@ const extractor = require('./extract.cjs');
 const { whatWasHidden } = require('fippa-redact');
 const { createPages, SAVED_FOLDER } = require('./pages.cjs');
 const { createPrivacy } = require('./privacy.cjs');
+const { createLocker, plainPath, SUFFIX } = require('./locker.cjs');
 const { courseOf } = require('../sync/avenue/reach.cjs');
 const { createPageReader } = require('../page-reader.cjs');
 const { installCommandLine, commandLineStatus, syncCliCopy, isTemporaryLocation } = require('./command-line.cjs');
@@ -44,7 +45,7 @@ const SCRATCH_DIR = 'scratch';
 // Left by version 1.2 and older: text in the clear, and copies beside the app's own files.
 const OLD_DIRS = ['text-cache', 'redacted-copies'];
 // Answers that hold nothing from Avenue but course names, so they need no class lists first.
-const OPEN_ANSWERS = new Set(['status', 'courses', 'openSettings', 'setAuto', 'signIn', 'sync']);
+const OPEN_ANSWERS = new Set(['status', 'courses', 'openSettings', 'setAuto', 'signIn', 'sync', 'lock']);
 const FILES_AT_ONCE = 4;
 const COURSE_LIST_TTL_MS = 6 * 60 * 60 * 1000;
 const GREP_BUDGET_MS = 40 * 1000;
@@ -54,6 +55,7 @@ const FETCH_TIMEOUT_MS = 2 * 60 * 1000;
 const SYNC_TIMEOUT_MINUTES = 6 * 60;
 const LOG_LIMIT = 100;
 const STATUS_TEXT_LIMIT = 80;
+const ARCHIVE = /\.(?:zip|rar|7z|tar|t?gz)$/i; // opened by taking it apart, which needs the file itself
 
 const smokeTest = process.argv.includes('--smoke-test');
 // Started by the `avenue` command for an assistant: stay in the tray, show no window.
@@ -63,7 +65,18 @@ const HIDDEN_LAUNCH_SETTLE_SECONDS = 10;
 app.setName('Avenue Sync');
 if (smokeTest) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'avenue-sync-smoke-')));
 if (!smokeTest && !app.requestSingleInstanceLock()) app.exit(0);
-app.on('second-instance', (_event, argv) => { if (!argv.includes('--hidden')) showSettings(); });
+app.on('second-instance', (_event, argv) => {
+  const file = argv.find((arg) => arg.endsWith(SUFFIX));
+  if (file) void openLocked(file); else if (!argv.includes('--hidden')) showSettings();
+});
+// A locked file opened in Finder. When that is what starts the app, its window stays closed.
+app.on('open-file', (event, file) => {
+  event.preventDefault();
+  if (!app.isReady()) startedHidden = true;
+  void openLocked(file);
+});
+let markStarted;
+const started = new Promise((resolve) => { markStarted = resolve; });
 // A click in Finder, Spotlight or the Dock on the running app. Right after a hidden launch it can only be a second
 // assistant starting the app at the same moment, which must not raise the window.
 app.on('activate', () => {
@@ -82,6 +95,11 @@ let catalog;
 let texts;
 let pages;
 let privacy;
+let locker;
+let library = []; // the downloaded files, as of the last check
+let lockProgress = null;
+let asking = Promise.resolve(); // one question about a locked file at a time
+const asked = new Set();
 let hasCheckedFiles = false;
 let lastRedacted = ''; // the folder made by Hide details in other files
 let running = 0;
@@ -206,8 +224,9 @@ async function requireSession() {
 
 // ---- Hidden from AI ----
 
+const createVault = () => ({ load: (name) => store.loadSecret(name), save: (name, value) => store.saveSecret(name, value), drop: (name) => store.forgetSecret(name) });
 const createGuard = () => createPrivacy({
-  vault: { load: (name) => store.loadSecret(name), save: (name, value) => store.saveSecret(name, value), drop: (name) => store.forgetSecret(name) },
+  vault: createVault(),
   fetchClassList: async (courseId) => {
     await requireSession();
     return retryOnExpiry(() => avenue.classList({ fetchFn: (url) => sessions.fetch('avenue', url), courseId }), requireSession);
@@ -218,6 +237,7 @@ const createGuard = () => createPrivacy({
   root: rootFolder,
   copies: assistantsFolder(),
   textOf: (file) => texts.textOf(file),
+  withPlain: (file, work) => locker.withPlain(file, work),
   log,
 });
 
@@ -233,17 +253,119 @@ const createTexts = () => extractor.createTextStore(userFile(TEXT_CACHE_DIR), ()
   })();
   cacheKey.catch(() => { cacheKey = null; });
   return cacheKey;
-});
+}, undefined, locker);
 
-// Every downloaded file once, for the window: at the first sign-in after a launch, and after new downloads.
-function checkFiles() {
+// Every downloaded file once, for the window and for the lock: at the first sign-in after a launch, and after new downloads.
+// mayUnlock is only for a choice the person just made: a class list that is missing for a moment must not open anything.
+async function checkFiles({ mayUnlock = false } = {}) {
   if (smokeTest || resetting) return;
   hasCheckedFiles = true;
   const seen = new Set();
   const entries = Object.entries(readManifest()?.entries || {})
     .filter(([, entry]) => entry.status === 'ok' && entry.savedAs && !seen.has(entry.savedAs) && seen.add(entry.savedAs))
-    .map(([id, entry]) => ({ id, title: entry.title, course: entry.courseId, kind: entry.kind, savedAs: entry.savedAs }));
-  privacy.checkLibrary(entries).catch((error) => { hasCheckedFiles = false; log(`Files could not be checked for personal details: ${error.message}`, 'error'); });
+    .map(([id, entry]) => ({ id, title: entry.title, course: entry.courseId, kind: entry.kind, savedAs: entry.savedAs, sha256: entry.sha256 }));
+  try {
+    library = [...entries, ...await looseFiles()];
+    await privacy.checkLibrary(library);
+    await lockLibrary(library, mayUnlock);
+  } catch (error) { hasCheckedFiles = false; log(`Files could not be checked for personal details: ${error.message}`, 'error'); }
+}
+
+// What an assistant saved from an address on Avenue. It is in no ledger, and who wrote it is not known.
+const looseId = (sha256) => `saved-${sha256}`;
+async function looseFiles() {
+  const codes = new Map(cachedCourses().map((course) => [course.code, course.orgUnitId]));
+  const folder = path.join(rootFolder(), SAVED_FOLDER);
+  const found = [];
+  for (const one of await fs.promises.readdir(folder, { recursive: true, withFileTypes: true }).catch(() => [])) {
+    if (!one.isFile() || /^\.|\.part$|\(redacted(?: \d+)?\)\.txt$/.test(one.name)) continue;
+    const savedAs = plainPath(path.join(one.parentPath, one.name));
+    const sha256 = await locker.withPlain(savedAs, avenue.hashFile);
+    found.push({ id: looseId(sha256), title: path.basename(savedAs), course: codes.get(path.basename(one.parentPath)) || '', kind: 'discussion', savedAs, sha256 });
+  }
+  return found;
+}
+
+// ---- Locked files ----
+
+const isLeftUnlocked = (file) => locker.unlockedByHand().includes(file);
+const lockedCount = () => library.filter(({ savedAs }) => fs.existsSync(savedAs + SUFFIX)).length;
+// What a sync asks before a download may enter the folder.
+const lockGuard = () => (locker.isOn() ? {
+  incoming: locker.incoming, seal: locker.seal, keepCopy: locker.keepCopy,
+  check: async (entry, at) => {
+    const { mustLock, text } = await privacy.inspect(entry, at);
+    return { mustLock: mustLock && locker.isOn() && !isLeftUnlocked(entry.savedAs), text };
+  },
+} : null);
+
+// Locks what has to be, and keeps the redacted copies up to date. After a sync, never beside one.
+async function lockLibrary(entries, mayUnlock) {
+  if (!locker.isOn()) return;
+  await avenueLock.run(async () => {
+    const wanted = [];
+    for (const entry of entries) if (privacy.mustLock(entry.id) || await locker.isLocked(entry.savedAs)) wanted.push(entry);
+    let count = 0;
+    lockProgress = { done: 0, total: wanted.length };
+    try {
+      for (const entry of wanted) {
+        if (!locker.isOn() || resetting) return;
+        try {
+          const { mustLock, text } = await privacy.inspect(entry);
+          const isLocked = await locker.isLocked(entry.savedAs);
+          if (mustLock && !isLeftUnlocked(entry.savedAs)) {
+            // One the student has changed or moved is theirs now.
+            if (!isLocked && !(await avenue.safeFile(rootFolder(), entry.savedAs, entry.sha256))) continue;
+            if (await locker.lock(entry.savedAs, text)) count += 1;
+          } else if (mayUnlock && isLocked) await locker.unlock(entry.savedAs);
+        } catch (error) { log(`${entry.title} could not be locked: ${error.message}`, 'error'); }
+        lockProgress.done += 1;
+      }
+    } finally {
+      lockProgress = null;
+      if (count) log(`Locked ${count} ${count === 1 ? 'file' : 'files'} with personal details, or that could not be checked.`, 'success');
+      if (count && !locker.isCodeSeen() && Notification.isSupported()) {
+        const notice = new Notification({ title: 'Your files are locked', body: 'Save the recovery code. It is in Avenue Sync, under Hidden from AI.' });
+        notice.on('click', showSettings);
+        notice.show();
+      }
+    }
+  });
+}
+
+async function openOriginal(file) {
+  const isLocked = await locker.isLocked(file);
+  if (isLocked && ARCHIVE.test(file)) throw new Error('A zip file has to be unlocked before it can be opened.');
+  const error = await shell.openPath(isLocked ? await locker.show(file) : file);
+  if (error) throw new Error(error);
+}
+
+async function unlockByHand(file) {
+  await locker.leaveUnlocked(file, true);
+  try { await locker.unlock(file); } catch (error) { await locker.leaveUnlocked(file, false); throw error; }
+}
+
+// Any program can ask for a file to be opened, an assistant too, so a person has to press a button first.
+function openLocked(locked) {
+  const file = plainPath(path.resolve(locked));
+  if (!locked.endsWith(SUFFIX) || asked.has(file)) return asking;
+  asked.add(file);
+  asking = asking.then(() => askToOpen(file)).finally(() => asked.delete(file));
+  return asking;
+}
+async function askToOpen(file) {
+  try {
+    await started;
+    const canShow = !ARCHIVE.test(file);
+    const buttons = [...(canShow ? ['Open'] : []), 'Unlock', 'Cancel'];
+    app.focus({ steal: true });
+    const { response } = await dialog.showMessageBox({
+      type: 'question', buttons, defaultId: 0, cancelId: buttons.length - 1, message: `${canShow ? 'Open' : 'Unlock'} “${path.basename(file)}”?`,
+      detail: `${canShow ? 'Open shows it for reading, and it stays locked. ' : ''}Unlock puts the ordinary file back in its folder, where AI assistants can read it.`,
+    });
+    if (buttons[response] === 'Open') await openOriginal(file);
+    if (buttons[response] === 'Unlock') { await unlockByHand(file); shell.showItemInFolder(file); }
+  } catch (error) { dialog.showErrorBox('Avenue Sync', error.message); }
 }
 
 // ---- Work ----
@@ -260,9 +382,12 @@ async function runPass({ only = null, verifyLegacy = true, pick = (course) => se
 
 async function passOver({ only, pick, verifyLegacy }) {
   await requireSession();
+  // Without its key a locked file would pass for a missing one, and be downloaded again.
+  await locker.ready();
   const root = rootFolder();
+  const guard = lockGuard();
   const result = await avenue.runAvenueSync({
-    root,
+    root, locker, guard,
     manifestFile: userFile(MANIFEST_FILE),
     fetchFn: (url) => sessions.fetch('avenue', url),
     openMedia: (url) => pages.openMedia(url),
@@ -278,9 +403,10 @@ async function passOver({ only, pick, verifyLegacy }) {
     catalog,
     log,
   });
+  if (guard && !locker.isOn()) await locker.unlockAll(); // it was turned off during the pass
   log(avenue.summarize(result), result.failed ? 'error' : 'success');
   notifyNew(result.downloaded);
-  if (result.downloaded) checkFiles();
+  if (result.downloaded || result.adopted) void checkFiles();
   return result;
 }
 
@@ -325,7 +451,8 @@ const createAvenuePages = () => createPages({
   fetchMedia: (url, init) => fetchWithinTimeout('avenue-media', url, init),
   reader: createPageReader({ openWindow: (allows) => hidden.createPageWindow(PARTITION, allows) }),
   store: ({ course, name, body }) => avenue.saveLoose({
-    root: rootFolder(), name, body, folders: [SAVED_FOLDER, ...cachedCourses().filter((c) => c.orgUnitId === course).map((c) => c.code)],
+    root: rootFolder(), name, body, locker, guard: lockGuard(),
+    entryOf: (sha256, savedAs) => ({ id: looseId(sha256), title: path.basename(savedAs), course, kind: 'discussion', savedAs }), folders: [SAVED_FOLDER, ...cachedCourses().filter((c) => c.orgUnitId === course).map((c) => c.code)],
   }),
   scratch: userFile(SCRATCH_DIR),
   clean: (page) => privacy.page(page),
@@ -333,7 +460,7 @@ const createAvenuePages = () => createPages({
 
 // Avenue sends some pages packed with their pictures in one zip file, which has no links to look for.
 const linksIn = (bytes) => (bytes.subarray(0, 2).toString() === 'PK' ? [] : extractor.htmlLinks(bytes.toString('utf8')));
-const usable = async (entry) => entry?.status === 'ok' && entry.sha256 && await avenue.safeFile(rootFolder(), entry.savedAs, entry.sha256);
+const usable = async (entry) => entry?.status === 'ok' && entry.sha256 && await avenue.safeFile(rootFolder(), entry.savedAs, entry.sha256, locker);
 const shared = (id, entry) => privacy.file({ id, title: entry.title, course: entry.courseId, kind: entry.kind, savedAs: entry.savedAs });
 const downloadPick = (course) => ({ enabled: true, destination: settingsModel.courseSetting(settings, course.orgUnitId).destination });
 
@@ -352,6 +479,7 @@ function apiHandlers() {
   return {
     status: () => ({
       autoSync: settings.autoSync,
+      locking: { on: locker.isOn(), files: locker.isOn() ? lockedCount() : privacy.checked()?.toLock || 0 },
       avenue: { running: running > 0, lastOkAt: health.at ? new Date(health.at).toISOString() : null, error: health.error, session: sessions.status('avenue').state },
     }),
     courses: async () => {
@@ -369,6 +497,8 @@ function apiHandlers() {
     },
     log: () => activity,
     openSettings: () => { showSettings(); return { opened: true }; },
+    // Only the window can turn it off again.
+    lock: async () => { await locker.turnOn(); void checkFiles(); return { on: true }; },
     setAuto: (on) => { saveSettings({ ...settings, autoSync: on }); return { autoSync: settings.autoSync }; },
     find: async ({ course, words, limit, fresh }) => {
       try {
@@ -416,7 +546,7 @@ function apiHandlers() {
         }
         const { text, path: file, hidden, note, isAllowed } = await shared(id, entry);
         if (text === null) throw new ApiError(`${entry.title} cannot be read as text. ${file ? 'Use get for a copy of the file.' : note}`, 415);
-        const links = offset === 0 && extractor.isHtml(entry.savedAs) ? linksIn(await fs.promises.readFile(entry.savedAs)) : [];
+        const links = offset === 0 && extractor.isHtml(entry.savedAs) ? linksIn(await locker.withPlain(entry.savedAs, (at) => fs.promises.readFile(at))) : [];
         const result = { id, kind: entry.kind, title: entry.title, path: file, note, hidden, ...extractor.slice(text, offset, maxChars), links };
         return isAllowed ? privacy.allowed(result) : result;
       } catch (error) { return refused(error); }
@@ -475,7 +605,7 @@ function apiHandlers() {
       try {
         const result = await pages.save({ url });
         log(`Saved ${path.basename(result.path)}.`, 'success');
-        const { path: file, note } = await privacy.file({ id: `saved-${result.sha256}`, title: path.basename(result.path), course: courseOf(url), kind: privacy.kindOfPage(url), savedAs: result.path });
+        const { path: file, note } = await privacy.file({ id: looseId(result.sha256), title: path.basename(result.path), course: courseOf(url), kind: locker.isOn() ? 'discussion' : privacy.kindOfPage(url), savedAs: result.path });
         return { path: file, alreadyHad: result.alreadyHad, complete: result.complete, note };
       } catch (error) { return refused(error); }
     },
@@ -660,6 +790,7 @@ async function signOut() {
     await Promise.all([store.saveSignInBlocks({}), store.saveSignInPending({}), store.saveSignInBackoff({})]);
     await privacy.forget();
     hasCheckedFiles = false;
+    library = [];
     for (const file of [COURSES_FILE, MANIFEST_FILE, CATALOG_FILE, TEXT_CACHE_DIR, CACHE_KEY]) {
       await fs.promises.rm(userFile(file), { recursive: true, force: true });
     }
@@ -721,8 +852,9 @@ function registerIpc() {
   handle('avenue:hidden', async () => {
     const codes = new Map(cachedCourses().map((course) => [course.orgUnitId, course.code]));
     const { documents, unchecked, ...rest } = await privacy.summary();
-    const named = (rows) => rows.map((row) => ({ ...row, course: codes.get(row.course) || '' })).sort((a, b) => a.course.localeCompare(b.course) || a.title.localeCompare(b.title));
-    return { ...rest, documents: named(documents), unchecked: named(unchecked) };
+    const named = (rows) => rows.map(({ savedAs, ...row }) => ({ ...row, course: codes.get(row.course) || '', isFile: Boolean(savedAs), isLocked: Boolean(savedAs) && fs.existsSync(savedAs + SUFFIX) })).sort((a, b) => a.course.localeCompare(b.course) || a.title.localeCompare(b.title));
+    const locking = { isOn: locker.isOn(), files: lockedCount(), progress: lockProgress, isCodeSeen: locker.isCodeSeen(), unlocked: locker.unlockedByHand().map((file) => ({ file, name: path.basename(file) })) };
+    return { ...rest, documents: named(documents), unchecked: named(unchecked), locking };
   });
   handle('avenue:reveal', (labels) => { win.setContentProtection(true); return privacy.reveal([].concat(labels).map(String)); }); // kept out of screenshots
   handle('avenue:redact-files', async ({ folders }) => {
@@ -733,13 +865,32 @@ function registerIpc() {
     return { copied, refused: refused.length, hidden: Object.values(hidden).reduce((sum, count) => sum + count, 0) };
   });
   handle('avenue:redacted-values', () => { win.setContentProtection(true); return lastRedacted ? whatWasHidden(lastRedacted) : []; });
-  handle('avenue:set-personal', async ({ value, on }) => { await privacy.setPersonal(String(value), on === true); pages.forget(); checkFiles(); });
-  handle('avenue:set-allowed', ({ id, on }) => privacy.setAllowed(String(id), on === true));
+  handle('avenue:set-personal', async ({ value, on }) => { await privacy.setPersonal(String(value), on === true); pages.forget(); void checkFiles({ mayUnlock: true }); });
+  handle('avenue:set-allowed', async ({ id, on }) => {
+    await privacy.setAllowed(String(id), on === true);
+    const file = await privacy.originalOf(String(id));
+    if (on === true && file && await locker.isLocked(file)) await locker.unlock(file);
+    else if (locker.isOn()) void checkFiles();
+  });
+  handle('avenue:lock-files', async (on) => {
+    if (on === true) { await locker.turnOn(); void checkFiles(); return null; }
+    const result = await locker.unlockAll();
+    for (const problem of result.failed) log(`A file could not be unlocked. ${problem}`, 'error');
+    log(`Unlocked ${result.done} ${result.done === 1 ? 'file' : 'files'}.`, 'success');
+    return { done: result.done, failed: result.failed.length };
+  });
+  handle('avenue:unlock-file', async (id) => {
+    const file = await privacy.originalOf(String(id));
+    if (!file || !await locker.isLocked(file)) throw new Error('That file is not locked.');
+    await unlockByHand(file);
+  });
+  handle('avenue:lock-again', async (file) => { await locker.leaveUnlocked(String(file), false); void checkFiles(); });
+  handle('avenue:recovery-codes', () => { win.setContentProtection(true); return locker.codes(); });
+  handle('avenue:enter-code', (code) => locker.addCode(String(code)));
   handle('avenue:open-original', async (id) => {
     const file = await privacy.originalOf(String(id));
-    if (!file || !await avenue.safeFile(rootFolder(), file)) throw new Error('That file is no longer in the download folder.');
-    const error = await shell.openPath(file);
-    if (error) throw new Error(error);
+    if (!file || !await avenue.safeFile(rootFolder(), file, undefined, locker)) throw new Error('That file is no longer in the download folder.');
+    await openOriginal(file);
   });
   handle('avenue:connect', async (assistant) => {
     if (isTemporaryLocation(process.execPath)) throw new Error('Move Avenue Sync to your Applications folder and open it from there first.');
@@ -755,9 +906,12 @@ app.whenReady().then(async () => {
   if (process.platform === 'darwin') startedHidden ||= app.getLoginItemSettings().wasOpenedAtLogin;
   store = new SettingsStore(app.getPath('userData'), safeStorage);
   catalog = createCatalog(userFile(CATALOG_FILE));
+  // Kept when an account is forgotten: without the key, nothing could open the files that are locked.
+  locker = createLocker({ vault: createVault(), root: rootFolder, scratch: userFile(SCRATCH_DIR) });
+  await locker.ready().catch((error) => log(`Locked files cannot be opened: ${error.message}`, 'error'));
   texts = createTexts();
   pages = createAvenuePages();
-  // SCRATCH_DIR is left by a crash mid-read.
+  // SCRATCH_DIR holds readable copies, and is left by a crash.
   for (const name of [SCRATCH_DIR, ...OLD_DIRS]) await fs.promises.rm(userFile(name), { recursive: true, force: true });
   try { settings = loadSettings(); } catch (error) {
     dialog.showErrorBox('Avenue Sync', error.message);
@@ -806,9 +960,13 @@ app.whenReady().then(async () => {
   }
   sessions.start();
   void scheduler.start();
-  if (!startedHidden) showSettings();
+  markStarted();
+  const file = process.argv.find((arg) => arg.endsWith(SUFFIX));
+  if (file) void openLocked(file); else if (!startedHidden) showSettings();
 });
 
 // A tray app stays alive with no window.
 app.on('window-all-closed', () => {});
 app.on('before-quit', () => { scheduler?.stop(); sessions?.stop(); });
+// A copy that another program holds on Windows goes at the next start.
+app.on('will-quit', () => { try { fs.rmSync(userFile(SCRATCH_DIR), { recursive: true, force: true }); } catch { /* still open */ } });
