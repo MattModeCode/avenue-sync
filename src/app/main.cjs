@@ -353,19 +353,32 @@ function openLocked(locked) {
   asking = asking.then(() => askToOpen(file)).finally(() => asked.delete(file));
   return asking;
 }
+// macOS stops the whole app for a message that has no window behind it: no sync, no answers, no quitting.
+async function ask(options) {
+  const isOwn = !win;
+  showSettings();
+  const parent = win;
+  const stop = new AbortController();
+  const quit = () => stop.abort();
+  app.once('before-quit', quit);
+  try { return (await dialog.showMessageBox(parent, { ...options, signal: stop.signal })).response; } finally {
+    app.off('before-quit', quit);
+    if (isOwn && !parent.isDestroyed()) parent.close();
+  }
+}
 async function askToOpen(file) {
   try {
     await started;
     const canShow = !ARCHIVE.test(file);
     const buttons = [...(canShow ? ['Open'] : []), 'Unlock', 'Cancel'];
     app.focus({ steal: true });
-    const { response } = await dialog.showMessageBox({
+    const response = await ask({
       type: 'question', buttons, defaultId: 0, cancelId: buttons.length - 1, message: `${canShow ? 'Open' : 'Unlock'} “${path.basename(file)}”?`,
       detail: `${canShow ? 'Open shows it for reading, and it stays locked. ' : ''}Unlock puts the ordinary file back in its folder, where AI assistants can read it.`,
     });
     if (buttons[response] === 'Open') await openOriginal(file);
     if (buttons[response] === 'Unlock') { await unlockByHand(file); shell.showItemInFolder(file); }
-  } catch (error) { dialog.showErrorBox('Avenue Sync', error.message); }
+  } catch (error) { await ask({ type: 'error', message: 'The file could not be opened.', detail: error.message }); }
 }
 
 // ---- Work ----
