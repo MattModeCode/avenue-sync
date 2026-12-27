@@ -52,6 +52,8 @@ class CliError extends Error {
 
 function dataDirectory() {
   if (process.env.AVENUE_SYNC_DATA) return process.env.AVENUE_SYNC_DATA;
+  // The app's own copy lives in <data folder>/cli, so an assistant always reaches the app that connected it.
+  if (path.basename(__filename) === 'avenue.cjs') return path.dirname(__dirname);
   if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support', 'Avenue Sync');
   if (process.platform === 'win32') return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Avenue Sync');
   return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'Avenue Sync');
