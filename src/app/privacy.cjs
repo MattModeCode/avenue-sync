@@ -9,6 +9,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { redact, buildPeople, keyOf, isPlain, isCode, loadNames, redactFiles, defaultOutput, OWN_NUMBER } = require('fippa-redact');
+const { version: RULES } = require('fippa-redact/package.json');
 const extractor = require('./extract.cjs');
 const { courseOf } = require('../sync/avenue/reach.cjs');
 
@@ -66,6 +67,8 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
     // An unreadable list is fetched again. An unreadable record starts over, which only renumbers labels.
     lists = (await vault.load(LISTS_FILE).catch(() => null)) || lists;
     record = { ...emptyRecord(), ...(await vault.load(RECORD_FILE).catch(() => null)) };
+    // Copies made with older rules can show what today's rules hide.
+    if (record.rules !== RULES) await fsp.rm(copies, { recursive: true, force: true }).then(() => { record.rules = RULES; save(); }, (error) => log(`Older copies could not be removed: ${error.message}`, 'error'));
   })();
 
   const listed = () => Object.entries(lists.courses).flatMap(([course, { people: rows = [] }]) => rows.map(([id, first, last, display, user, role]) => ({ id, first, last, display, user, role, course })));
@@ -127,7 +130,8 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
   const nobody = buildPeople([]);
   const hasList = (course) => Boolean(lists.courses[course]) && !lists.courses[course].closed;
   // Names that are on no class list are looked for in what students wrote, and everywhere in a course without a list.
-  const clean = (text, { course = '', isStudentWork = false, savedAs = '' } = {}) => redact(text, {
+  const clean = (text, { course = '', isStudentWork = false, savedAs = '', firstNames = true } = {}) => redact(text, {
+    firstNames,
     people: people || nobody, labelFor, ownNumber: record.ownNumber, course, isStudentWork, lexicon, isCode: isCode(savedAs), guess: isStudentWork || (course && !hasList(course)) ? 'all' : 'tables',
   });
   const total = (found) => [...found.values()].reduce((sum, count) => sum + count, 0);
@@ -190,14 +194,18 @@ function createPrivacy({ vault, fetchClassList, courses, loadCourses, ownUser, r
     return { ...result, path: await handOut(id, isPlain(savedAs) && !isMarkup(savedAs) ? name : `${name}.txt`, null, result.text), note: `A text copy${result.hidden ? ' with personal details hidden' : ''}. The original is unchanged.${parts}` };
   }
 
-  // Whether a file has to be locked, and the redacted text to keep beside it, or null when nothing could be checked.
+  // Whether a file has to be locked. A first name alone in what a teacher wrote is hidden from an assistant, but it is
+  // more often someone in an exercise than a classmate, so it does not lock the file.
+  const isPersonal = (text, entry) => clean(text, { course: entry.course, savedAs: entry.savedAs, isStudentWork: STUDENT_WORK.has(entry.kind), firstNames: STUDENT_WORK.has(entry.kind) }).found.size > 0;
+
+  // The verdict on a file, and the redacted text to keep beside it, or null when nothing could be checked.
   async function verdict(entry, contents, at = entry.savedAs) {
     const isAllowed = record.allowedFiles.includes(entry.id);
     if (!contents) return { mustLock: !isAllowed, text: null };
     const { text, hidden } = document(entry.id, entry, contents.text);
-    if (isAllowed || hidden) return { mustLock: !isAllowed, text };
+    if (isAllowed || (hidden && isPersonal(contents.text, entry))) return { mustLock: !isAllowed, text };
     const rest = contents.about + (isMarkup(at) ? `\n${await withPlain(at, (file) => fsp.readFile(file, 'utf8'))}` : '');
-    return { mustLock: clean(withoutOwnNumbering(rest), { course: entry.course }).found.size > 0, text };
+    return { mustLock: isPersonal(withoutOwnNumbering(rest), { course: entry.course }), text };
   }
 
   // The same for one file, which may still be waiting at another place than where it will be saved.

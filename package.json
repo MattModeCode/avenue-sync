@@ -1,7 +1,7 @@
 {
   "name": "avenue-sync",
   "productName": "Avenue Sync",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Keeps a local copy of your McMaster Avenue to Learn course files, and lets Claude, ChatGPT or you find and download them from the command line.",
   "license": "MIT",
   "main": "src/app/start.cjs",
@@ -34,6 +34,6 @@
     "tar": "8.1.8"
   },
   "dependencies": {
-    "fippa-redact": "https://github.com/MattModeCode/fippa-redact/releases/download/v1.1.0/fippa-redact.tgz"
+    "fippa-redact": "https://github.com/MattModeCode/fippa-redact/releases/download/v1.2.0/fippa-redact.tgz"
   }
 }
