@@ -274,6 +274,30 @@ test('signing out while a class list is loading leaves nothing behind', async ()
   assert.equal(fs.existsSync(path.join(dir, 'class-lists.bin')), false);
 });
 
+test('a first name alone is hidden from an assistant, and locks a file only when a student wrote it', async () => {
+  const { put, privacy } = guard();
+  await privacy.ready();
+  const text = 'Quillon pulls a cart of 40 kg. Will it move?';
+  const lesson = entry('100/file/1', put('lesson.txt', text));
+  assert.equal((await privacy.file(lesson)).text, '[Person 1] pulls a cart of 40 kg. Will it move?');
+  assert.equal((await privacy.inspect(lesson)).mustLock, false);
+  assert.equal((await privacy.inspect(entry('100/discussion/2', put('post.txt', text), 'discussion'))).mustLock, true);
+  assert.equal((await privacy.inspect(entry('100/file/3', put('team.txt', `${text} Quillon Zarnecki`)))).mustLock, true);
+});
+
+test('copies made with older rules are thrown away, and those made with today\'s are kept', async () => {
+  const { dir, put, make, privacy } = guard();
+  const old = path.join(dir, 'copies', '100-file-1', 'lesson.txt');
+  fs.mkdirSync(path.dirname(old), { recursive: true });
+  fs.writeFileSync(old, 'Quillon pulls a cart.');
+  await privacy.ready();
+  assert.equal(fs.existsSync(old), false);
+  const { path: copy } = await privacy.file(entry('100/file/2', put('clean.txt', 'Laws of motion.')));
+  await new Promise((resolve) => setTimeout(resolve, 1100)); // the record is saved a second later
+  await make().ready();
+  assert.equal(fs.existsSync(copy), true);
+});
+
 test('older files are all checked, and the number on most submissions is the student\'s own', async () => {
   const { put, privacy } = guard();
   const files = [
