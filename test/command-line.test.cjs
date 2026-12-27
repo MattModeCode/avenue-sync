@@ -24,6 +24,13 @@ test('the shim works end to end with node standing in for the app binary', { ski
   assert.match(execFileSync(shim, ['help'], { encoding: 'utf8' }), /avenue find \[COURSE\]/);
 });
 
+test('the copied CLI uses the data folder it was copied into, without a variable', () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'avenue-copy-')));
+  const { AVENUE_SYNC_DATA: _, ...env } = process.env;
+  const out = execFileSync(process.execPath, ['-p', 'require(process.argv[1]).dataDirectory()', syncCliCopy(dir)], { encoding: 'utf8', env });
+  assert.equal(out.trim(), dir);
+});
+
 test('MCP registration uses absolute paths and the node-mode variable, for Claude Code, Codex and Claude Desktop', () => {
   const m = mcpCommands('/Applications/Avenue Sync.app/Contents/MacOS/Avenue Sync', '/data/cli/avenue.cjs');
   assert.match(m.claudeCode, /^claude mcp add --scope user avenue --env ELECTRON_RUN_AS_NODE=1 -- /);

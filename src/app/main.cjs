@@ -64,6 +64,8 @@ let startedHidden = process.argv.includes('--hidden');
 const HIDDEN_LAUNCH_SETTLE_SECONDS = 10;
 app.setName('Avenue Sync');
 if (smokeTest) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'avenue-sync-smoke-')));
+// The folder the `avenue` command already looks in when this is set. Before the lock, which is kept there.
+else if (process.env.AVENUE_SYNC_DATA) app.setPath('userData', path.resolve(process.env.AVENUE_SYNC_DATA));
 if (!smokeTest && !app.requestSingleInstanceLock()) app.exit(0);
 app.on('second-instance', (_event, argv) => {
   const file = argv.find((arg) => arg.endsWith(SUFFIX));
