@@ -1,8 +1,20 @@
 <div align="center">
-  <img src="assets/icon.png" alt="" width="84" height="84">
+  <img src="assets/icon.png" width="96" alt="">
   <h1>Avenue Sync</h1>
-  <p>Keep McMaster course files on your computer. Ask your assistant to find a reading, check a deadline or open a syllabus.</p>
-  <p><a href="https://github.com/MattModeCode/avenue-sync/releases/latest"><b>Download for Mac or Windows</b></a> &nbsp; · &nbsp; <a href="#connect-an-assistant">Connect an assistant</a> &nbsp; · &nbsp; <a href="#build-from-source">Build from source</a></p>
+  <p>Download, search and organise McMaster Avenue to Learn course materials on Mac and Windows.</p>
+  <p>
+    <a href="https://github.com/MattModeCode/avenue-sync/actions/workflows/ci.yml"><img alt="Build and test status" src="https://github.com/MattModeCode/avenue-sync/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+    <a href="https://github.com/MattModeCode/avenue-sync/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/MattModeCode/avenue-sync"></a>
+    <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-blue"></a>
+  </p>
+  <p>
+    <a href="https://github.com/MattModeCode/avenue-sync/releases/latest">Download</a> ·
+    <a href="#get-started">Get started</a> ·
+    <a href="#connect-an-assistant">Assistant setup</a> ·
+    <a href="#terminal">CLI</a> ·
+    <a href="#files-and-privacy">Privacy</a> ·
+    <a href="#build-from-source">Build from source</a>
+  </p>
 </div>
 
 ![Avenue Sync checking five courses, downloading new items and switching to the night theme](docs/sync.gif)
@@ -11,31 +23,21 @@
 
 ## Get started
 
-1. **Sign in once.** Open Avenue Sync, enter your MacID and password, then approve the Microsoft sign-in if prompted. Use **Open sign-in window** if you need to enter a code.
-2. **Choose your courses.** On **Overview**, refresh the list and switch off any courses you want to leave out of regular syncs. Choose **Sync now** for a local copy, or fetch individual files through an assistant.
-3. **Choose what stays current.** In **Sync settings**, pick a folder and content types. Automatic sync starts a download immediately when enabled. It’s off by default.
+[Download the latest release](https://github.com/MattModeCode/avenue-sync/releases/latest). Choose the installer that matches your computer.
 
-The app lives in the menu bar on macOS and the system tray on Windows. Clicking the app again opens its window, as does **Settings** there. Opening at login stays silent. **Open folder** takes you to your downloads, initially `Documents/Avenue`.
+| Mac (Apple silicon) | Mac (Intel) | Windows (64-bit) |
+| --- | --- | --- |
+| `…-mac-arm64.dmg` | `…-mac-x64.dmg` | `…-win-x64.exe` |
 
-<details>
-<summary>Which installer should I use?</summary>
-
-Choose the `mac-arm64.dmg` for Apple silicon, `mac-x64.dmg` for Intel Macs or `win-x64.exe` for 64-bit Windows from [Releases](https://github.com/MattModeCode/avenue-sync/releases). Move the Mac app to Applications before connecting an assistant.
+On a Mac, move Avenue Sync to Applications before connecting an assistant.
 
 The builds lack a paid developer signature. On first launch, macOS may ask for approval in System Settings → Privacy & Security. Windows SmartScreen may show a warning. Only proceed if you trust the download.
 
-</details>
+1. **Sign in** with your MacID and password. Approve the Microsoft prompt if requested. Use **Open sign-in window** to enter a code.
+2. In **Overview**, **refresh the course list** and switch off any courses you want to exclude. In **Sync settings**, choose a destination and the types of content to save.
+3. **Choose Sync now** to download the selected material. **Open folder** takes you to the local files, initially in `Documents/Avenue`. You can also fetch individual files through an assistant.
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/overview.png" alt="Light overview showing file counts, sizes and per-course switches"><br><b>Overview</b> · Search courses and choose what to sync.</td>
-    <td width="50%"><img src="docs/night-view.png" alt="Dark overview with the moonlit campus"><br><b>Appearance</b> · Use daylight, night or your system theme.</td>
-  </tr>
-  <tr>
-    <td><img src="docs/assistants.png" alt="Connection settings for Codex, Claude Code and Claude Desktop"><br><b>AI connections</b> · Register a local MCP server.</td>
-    <td><img src="docs/settings.png" alt="Automatic sync schedule, destination and selected content types"><br><b>Sync settings</b> · Mirror modules or sort files by type.</td>
-  </tr>
-</table>
+Automatic sync is off by default. Enabling it starts a download immediately. After a silent launch at login, open the app again or choose **Settings** from the macOS menu bar or Windows system tray.
 
 ## What it covers
 
@@ -52,7 +54,25 @@ These pages update in place when something changes on Avenue. Any other Avenue p
 
 Videos can be large. Switch off **Videos** under **Sync settings** to leave them out.
 
+<details>
+<summary>Explore the desktop app</summary>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/overview.png" alt="Light overview showing file counts, sizes and per-course switches"><br><b>Overview</b> · Search courses and choose what to sync.</td>
+    <td width="50%"><img src="docs/night-view.png" alt="Dark overview with the moonlit campus"><br><b>Appearance</b> · Use daylight, night or your system theme.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/assistants.png" alt="Connection settings for Codex, Claude Code and Claude Desktop"><br><b>AI connections</b> · Register a local MCP server.</td>
+    <td><img src="docs/settings.png" alt="Automatic sync schedule, destination and selected content types"><br><b>Sync settings</b> · Mirror modules or sort files by type.</td>
+  </tr>
+</table>
+
+</details>
+
 ## Connect an assistant
+
+Avenue Sync includes an optional local Model Context Protocol (MCP) server. You can sync courses without connecting a client.
 
 Open **AI connections** and choose **Connect** beside Codex, Claude Code or Claude Desktop. Restart the client or start a new session, then try this request.
 
@@ -60,7 +80,10 @@ Open **AI connections** and choose **Connect** beside Codex, Claude Code or Clau
 
 **Configured** means the app found the expected registration. A successful `avenue_status` call confirms the connection. If setup fails, use the command or configuration shown under the client. **Other MCP clients** has a copyable stdio configuration. Merge its `avenue` entry into your existing servers.
 
-| Task | MCP tools |
+<details>
+<summary>Available MCP tools</summary>
+
+| Task | Tools |
 | --- | --- |
 | Check sign-in, courses and recent activity | `avenue_status`, `avenue_signin`, `avenue_courses`, `avenue_log` |
 | Search titles, read an item or search local text | `avenue_find`, `avenue_read`, `avenue_grep` |
@@ -68,6 +91,8 @@ Open **AI connections** and choose **Connect** beside Codex, Claude Code or Clau
 | Read or save any Avenue page by its address | `avenue_page`, `avenue_save` |
 | Download selected items or list saved files | `avenue_get`, `avenue_files` |
 | Start a sync or change the background schedule | `avenue_sync`, `avenue_auto` |
+
+</details>
 
 Course switches control default searches and syncs. Asking for a specific course or item can still retrieve it. A connected assistant can access course material, download files and turn on automatic sync. Only connect clients you trust.
 
@@ -104,7 +129,7 @@ Locking is off until you turn it on, in the window or with `avenue lock`. Only t
 
 Know the limits. Text inside pictures is not read, so a document that is shared with its pictures can show a name in one. A nickname or an unusual name on no class list can be missed. Without locking, an assistant that can open files on your computer can open your whole download folder. With it, these stay readable: a locked file while you have it open, the names of files, your own notes and copies you made elsewhere, and older versions in backups or a Git history.
 
-### Terminal
+## Terminal
 
 Choose **Install** under **AI connections** to add the optional `avenue` command. Open a new terminal and run `avenue help`. Use an ID returned by `find` in place of the sample below.
 
