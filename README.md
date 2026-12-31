@@ -9,6 +9,8 @@
 
 *The desktop app with sample courses and simulated sync progress.*
 
+Trying a preview build of McMaster Hub or the standalone Avenue MCP? [Read the transition and recovery guide](docs/transition.md) before switching.
+
 ## Get started
 
 1. **Sign in once.** Open Avenue Sync, enter your MacID and password, then approve the Microsoft sign-in if prompted. Use **Open sign-in window** if you need to enter a code.
