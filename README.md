@@ -9,7 +9,7 @@
 
 *The desktop app with sample courses and simulated sync progress.*
 
-Trying a preview build of McMaster Hub or the standalone Avenue MCP? [Read the transition and recovery guide](docs/transition.md) before switching.
+McMaster Hub is retired. [Return to Avenue Sync](docs/transition.md) if you used the preview.
 
 ## Get started
 
