@@ -21,6 +21,8 @@
 
 *The desktop app with sample courses and simulated sync progress.*
 
+McMaster Hub is retired. [Return to Avenue Sync](docs/transition.md) if you used the preview.
+
 ## Get started
 
 [Download the latest release](https://github.com/MattModeCode/avenue-sync/releases/latest). Choose the installer that matches your computer.
